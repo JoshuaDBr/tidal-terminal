@@ -126,4 +126,30 @@ describe("NanoClaw status (0.4.0 P1 D9, D12–D14)", () => {
       expect(status.blocked("alleniak")).toBe(false);
     } finally { status.stop(); t.done(); }
   });
+
+  it("0.5.1: an approved override of the usage block, in any chat of the agent, clears the alert until the window resets", async () => {
+    const { t, clock, status } = setup(() => []);
+    try {
+      makeSession(t.home, "ag-a/one").close();
+      makeSession(t.home, "ag-a/two").close();
+      const usage = (path: string, at: number, pct: number, override?: unknown, st = "allowed") =>
+        writeFileSync(join(t.home, path, ".usage-latest.json"), JSON.stringify({ at, status: st, fiveHour: { pct, resetsAt: 100 }, override }));
+      const shows = () => { clock.tick(FILE_POLL_MS); return status.blocked("alleniak"); };
+      usage("ag-a/one", 1, 86, [{ resetsAt: 100, level: "wrapup" }]);
+      status.watch(1); await flush();
+      expect(status.blocked("alleniak")).toBe(true); // the 75% approval does not lift the block
+      usage("ag-a/one", 2, 87, [{ resetsAt: 100, level: "block" }]);
+      expect(shows()).toBe(false);
+      usage("ag-a/two", 3, 88); // a newer reading from a chat without the approval
+      expect(shows()).toBe(false);
+      usage("ag-a/two", 4, 100);
+      expect(shows()).toBe(true);
+      usage("ag-a/two", 5, 88, undefined, "rejected");
+      expect(shows()).toBe(true);
+      usage("ag-a/two", 101, 86); // the next window
+      expect(shows()).toBe(true);
+      usage("ag-a/two", 102, 10, "nonsense");
+      expect(shows()).toBe(false);
+    } finally { status.stop(); t.done(); }
+  });
 });

@@ -40,6 +40,24 @@ function setup() {
 }
 
 describe("project chats (0.4.0 P3 B1–B2)", () => {
+  it("0.5.1: a kickoff nobody answered goes out once more, and only then", async () => {
+    const s = setup();
+    try {
+      s.switches.add("TT", "regalis");
+      const c = await s.chats.create("TT", "regalis", "Plan");
+      expect(await s.chats.repeatKickoff(c.id)).toBe(false); // no history to go by
+      let said = [{ mine: true, text: s.sent[0].text }, { mine: false, text: "👋 Mainiak joined" }];
+      s.control.history = async () => said;
+      s.chats.working = () => true;
+      expect(await s.chats.repeatKickoff(c.id)).toBe(false);
+      s.chats.working = () => false;
+      expect(await s.chats.repeatKickoff(c.id)).toBe(true);
+      expect(s.sent.map((x) => x.text)).toEqual([s.sent[0].text, s.sent[0].text]);
+      said = [...said, { mine: false, text: "Confirmed." }];
+      expect(await s.chats.repeatKickoff(c.id)).toBe(false);
+    } finally { s.done(); }
+  });
+
   it("T2: only a switched-on agent owns a chat; open, wire, kickoff (D1, D5, D6)", async () => {
     const s = setup();
     try {

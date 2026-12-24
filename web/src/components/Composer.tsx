@@ -1,7 +1,7 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { api } from "../lib/api.ts";
 import { enterSends } from "../lib/delivery.ts";
-import { clock, IDLE, step, type Effect, type Gesture } from "../lib/gesture.ts";
+import { clock, IDLE, step, voiceHold, type Effect, type Gesture } from "../lib/gesture.ts";
 import { useVoice } from "../lib/voice.ts";
 import { SendSwitcher } from "./SendSwitcher.tsx";
 
@@ -10,7 +10,7 @@ import { SendSwitcher } from "./SendSwitcher.tsx";
  * corner send-switcher (D48); on a laptop Enter sends and a hold-to-record button takes voice notes, sent by
  * dragging up from it (or Enter) and discarded by dragging down (or Escape).
  */
-export function Composer({ identity, chat, label, touch, returnSends, sending, onSend, onAgents, onChat, tags }: {
+export function Composer({ identity, chat, label, touch, returnSends, sending, onSend, onVoice, onAgents, onChat, tags }: {
   identity: string; chat: string; label: string; touch: boolean;
   /** D8: on touch, Return sends only with this on. */
   returnSends: boolean;
@@ -18,6 +18,8 @@ export function Composer({ identity, chat, label, touch, returnSends, sending, o
   sending: boolean;
   /** Hands the text to the chat as a pending send (D1); the chat posts it. */
   onSend: (text: string) => void;
+  /** Hands a finished voice note to the chat, which keeps it until the server has it (0.5.1). */
+  onVoice: (note: Blob, name: string) => void;
   onAgents: () => void; onChat: () => void;
   /** 0.4.0 P4 5.2: agents a tag may name here (switched on for the project). */
   tags?: string[];
@@ -27,10 +29,7 @@ export function Composer({ identity, chat, label, touch, returnSends, sending, o
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const voice = useVoice(async (note, name) => {
-    setBusy("sending voice note");
-    try { await api.upload(identity, chat, note, name, true); } finally { setBusy(null); }
-  });
+  const voice = useVoice(onVoice);
   const recording = voice.voice.mode !== "off";
   // 0.4.2: the tag list works from the keyboard (arrows, Enter or Tab, Escape) and each whole row picks.
   const [active, setActive] = useState(0);
@@ -123,7 +122,7 @@ function RecordButton({ recording, held, elapsed, onEffect }: {
     g.current = next;
     if (next.phase === "idle" && timer.current) { clearInterval(timer.current); timer.current = null; }
     // The machine's hold (it opens the radial on the glow) is what starts a note on this button.
-    if (out === "radial") { g.current = IDLE; onEffect("voice-start"); }
+    if (out === "radial") { g.current = voiceHold(x, y, performance.now()); onEffect("voice-start"); }
     else if (out === "pulse") { setHint(true); setTimeout(() => setHint(false), 1600); }
     else if (out === "voice-send" || out === "voice-discard") onEffect(out);
   };

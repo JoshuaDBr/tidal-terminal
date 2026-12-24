@@ -77,6 +77,7 @@ if (config.projects.dir) {
     const agentOf = (id: string) => config.standing.agents.find((a) => a.id === id);
     const control = ghostlyChats(bridge, config.standing.identity, (a) => agentOf(a)?.identity, (a) => agentOf(a)?.group, config.chats);
     chats = new ChatStore(db, control, switches, store);
+    chats.working = (agent) => status.working(agent);
     // 0.4.0 P4: guest channels per agent per project; tags read from the work identity's chats; a ten-minute sweep (D5).
     const work = config.standing.identity;
     guests = new GuestStore({
@@ -111,6 +112,8 @@ if (config.projects.dir) {
     // D12–D13: first-add mount through ncl, restart at turn end; approval is polled every minute.
     const m = mirrors;
     setup = new MountSetup(db, cliMounts((agent) => config.standing.agents.find((a) => a.id === agent)?.group), status, (agent) => m.dir(agent));
+    const on = switches;
+    setup.wanted = () => [...new Set(store.list().flatMap((p) => on.list(p.name)).filter((s) => s.state !== "off").map((s) => s.agent))];
     setup.onError = (err) => console.warn("mount setup:", err instanceof Error ? err.message : err);
     setupPoll = setInterval(() => void setup!.advanceAll(), 60_000);
     setupPoll.unref();

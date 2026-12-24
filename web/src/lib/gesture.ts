@@ -26,8 +26,8 @@ export const RADIAL: readonly { id: RadialOption; label: string; angle: number }
 
 export type Gesture =
   | { phase: "idle" }
-  | { phase: "press"; x: number; y: number; t: number; moved: boolean }
-  | { phase: "radial"; x: number; y: number; target: RadialOption | null; since: number };
+  | { phase: "press"; x: number; y: number; t: number; moved: boolean; /** The same hold that started a voice note: it can go on into the swipe (0.5.1). */ voice?: true }
+  | { phase: "radial"; x: number; y: number; target: RadialOption | null; since: number; /** Where the thumb is now, once it moved. */ at?: { x: number; y: number } };
 
 export type GestureEvent = { type: "down" | "move" | "up" | "tick" | "cancel"; x: number; y: number; t: number };
 
@@ -48,11 +48,17 @@ export function pick(dx: number, dy: number): RadialOption | null {
   return gap <= 45 ? best : null;
 }
 
+/** The finger is still down as a note starts: a swipe from here sends or discards it, and lifting changes nothing. */
+export function voiceHold(x: number, y: number, t: number): Gesture {
+  return { phase: "press", x, y, t, moved: true, voice: true };
+}
+
 /**
  * One step of the switcher. While a voice note records (`recording`), a swipe up sends it and a swipe down discards
  * it; nothing else on the glow does anything, and lifting the finger never stops it (D5, D10).
  */
-export function step(g: Gesture, e: GestureEvent, recording: boolean): [Gesture, Effect] {
+export function step(g: Gesture, e: GestureEvent, rec: boolean): [Gesture, Effect] {
+  const recording = rec || (g.phase === "press" && !!g.voice);
   if (e.type === "cancel") return [IDLE, null];
   switch (g.phase) {
     case "idle":
@@ -74,9 +80,10 @@ export function step(g: Gesture, e: GestureEvent, recording: boolean): [Gesture,
     case "radial": {
       if (e.type === "move") {
         const target = pick(e.x - g.x, e.y - g.y);
-        return target === g.target ? [g, null] : [{ ...g, target, since: e.t }, null];
+        const at = { x: e.x, y: e.y };
+        return target === g.target ? [{ ...g, at }, null] : [{ ...g, target, since: e.t, at }, null];
       }
-      if (e.type === "tick" && g.target === "voice" && e.t - g.since >= DWELL_MS) return [IDLE, "voice-start"];
+      if (e.type === "tick" && g.target === "voice" && e.t - g.since >= DWELL_MS) return [voiceHold(g.at?.x ?? g.x, g.at?.y ?? g.y, e.t), "voice-start"];
       if (e.type === "up") {
         const target = pick(e.x - g.x, e.y - g.y) ?? g.target;
         return [IDLE, target === "voice" ? "voice-start" : target];

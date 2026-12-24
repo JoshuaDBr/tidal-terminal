@@ -16,18 +16,18 @@ function extension(type: string): string {
 }
 
 /**
- * The voice recorder (D5, D10): MediaRecorder driven by `voiceStep`. The recording lives here only; nothing is
- * uploaded until `send`. Lifting a finger has no event at all, so it can never stop a note.
+ * The voice recorder (D5, D10): MediaRecorder driven by `voiceStep`. The recording lives here until `send` hands it
+ * to the chat, which keeps it until the server has it (0.5.1). Lifting a finger has no event at all, so it can never stop a note.
  */
-export function useVoice(upload: (note: Blob, name: string) => Promise<void>) {
+export function useVoice(deliver: (note: Blob, name: string) => void) {
   const [voice, setVoice] = useState<Voice>({ mode: "off" });
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
   const state = useRef<Voice>(voice);
   const take = useRef<Promise<Take | null> | null>(null);
   // The chat may change while a note records; it goes where the composer is when it is sent.
-  const send = useRef(upload);
-  send.current = upload;
+  const send = useRef(deliver);
+  send.current = deliver;
 
   const finish = async (keep: boolean) => {
     const pending = take.current;
@@ -37,9 +37,7 @@ export function useVoice(upload: (note: Blob, name: string) => Promise<void>) {
     if (t.recorder.state !== "inactive") t.recorder.stop();
     const blob = await t.done;
     t.stream.getTracks().forEach((track) => track.stop());
-    if (keep && blob.size) {
-      try { await send.current(blob, `voice-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${extension(blob.type)}`); } catch (e) { setError((e as Error).message); }
-    }
+    if (keep && blob.size) send.current(blob, `voice-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${extension(blob.type)}`);
   };
 
   const begin = () => {

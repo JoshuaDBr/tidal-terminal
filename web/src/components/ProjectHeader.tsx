@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type HeaderProject, type SwitchState, type ApprovalItem } from "../lib/api.ts";
+import { AlertTriangle } from "./AlertTriangle.tsx";
 
 const LABEL: Record<SwitchState, string> = { direct: "Direct", approval: "Approval", readonly: "Read-only", off: "Off" };
 const ORDER: SwitchState[] = ["direct", "approval", "readonly", "off"];
@@ -49,7 +50,7 @@ export function ProjectHeader({ project, parentName, agents, onProjects, approva
         <div className="ph-pick" role="menu">
           {agents.map((a) => (
             <button key={a} role="menuitem" onClick={() => void add(a)} data-testid={`ph-pick-${a}`}>
-              {a}{inHeader.has(a) && project.switches.find((s) => s.agent === a)?.mount !== "ready" ? " · setting up" : inHeader.has(a) ? " · added" : ""}
+              {a}{inHeader.has(a) && project.switches.find((s) => s.agent === a)?.mount === "failed" ? " · failed to connect" : inHeader.has(a) && project.switches.find((s) => s.agent === a)?.mount !== "ready" ? " · setting up" : inHeader.has(a) ? " · added" : ""}
             </button>
           ))}
         </div>
@@ -57,11 +58,17 @@ export function ProjectHeader({ project, parentName, agents, onProjects, approva
       <div className="ph-switches">
         {project.switches.map((s) => {
           const inherited = s.source === "from parent" || s.source === "set here";
-          const settingUp = s.mount === "requested" || s.mount === "restart";
+          const settingUp = s.mount === "requested" || s.mount === "restart" || (s.mount === "none" && s.state !== "off");
+          const failed = s.mount === "failed" && s.state !== "off";
           return (
             <div key={s.agent} className="ph-switch" data-testid={`ph-${s.agent}`}>
               <div className="ph-agent">{s.agent}{parentName && <small className="muted"> · {s.source}</small>}</div>
-              {settingUp ? (
+              {failed ? (
+                <div className="ph-failed" role="alert" data-testid={`ph-failed-${s.agent}`}>
+                  <span><AlertTriangle /> Failed to connect</span>
+                  <button onClick={() => void act(() => api.connect(s.agent))} data-testid={`ph-try-${s.agent}`}>Try now</button>
+                </div>
+              ) : settingUp ? (
                 <div className="ph-setup" data-testid={`ph-setup-${s.agent}`}>
                   ⟳ setting up{s.mount === "restart" && s.working ? ` — waits for ${s.agent} to finish` : s.mount === "requested" ? " — waiting for approval" : ""}
                 </div>

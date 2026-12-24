@@ -493,23 +493,28 @@ describe("T15 (D11) floating composer", () => {
       const look = await page.$eval(".composer.touch", (e) => {
         const c = getComputedStyle(e), list = document.querySelector(".chat .msgs")!;
         const chat = document.querySelector(".chat")!.getBoundingClientRect(), l = list.getBoundingClientRect();
-        return { position: c.position, bg: c.backgroundColor, image: c.backgroundImage, listBottom: Math.round(l.bottom), chatBottom: Math.round(chat.bottom), pad: parseFloat(getComputedStyle(list).paddingBottom), h: (e as HTMLElement).offsetHeight };
+        return { position: c.position, bg: c.backgroundColor, image: c.backgroundImage, listBottom: Math.round(l.bottom), chatBottom: Math.round(chat.bottom), pad: parseFloat(getComputedStyle(list).paddingBottom), h: chat.bottom - e.querySelector(".compose")!.getBoundingClientRect().top };
       });
       expect(look.position).toBe("absolute");
       expect(look.bg).toBe("rgba(0, 0, 0, 0)");
       expect(look.image).toBe("none");
       expect(look.listBottom).toBe(look.chatBottom); // the list runs under the composer
-      expect(look.pad).toBeGreaterThanOrEqual(look.h); // and keeps room for it
-      // Scrolled to the end, the newest message sits clear above the pill and the switcher. (Not tested on open: a
-      // picture that loads after the first scroll leaves the list short of the end, as in release 1; reported.)
-      const clear = await page.evaluate(() => {
-        const msgs = document.querySelector(".chat .msgs")!;
-        msgs.scrollTop = msgs.scrollHeight;
-        const last = [...document.querySelectorAll(".msgs .m")].at(-1)!.getBoundingClientRect();
-        const tops = [...document.querySelectorAll(".composer.touch .compose, .composer.touch .sw")].map((e) => e.getBoundingClientRect().top);
-        return { last: last.bottom, top: Math.min(...tops) };
-      });
-      expect(clear.last).toBeLessThanOrEqual(clear.top + 1);
+      expect(look.pad).toBeGreaterThanOrEqual(Math.floor(look.h)); // and keeps room for the pill (0.5.1)
+      // 0.5.1: at the end, plain text rests just above the pill; a message with something to press also clears the switcher.
+      for (const [text, press] of [["Plain words.", false], ["See https://example.com/plan", true]] as const) {
+        await receive("c1", text);
+        await page.waitForFunction((x) => [...document.querySelectorAll(".msgs .m")].at(-1)?.textContent?.includes(x), {}, text);
+        await pause(300);
+        const clear = await page.evaluate(() => {
+          const msgs = document.querySelector(".chat .msgs")!;
+          msgs.scrollTop = msgs.scrollHeight;
+          const top = (q: string) => document.querySelector(q)!.getBoundingClientRect();
+          // The switcher is clipped to a circle of 42%: it is seen and touched from 8% below the top of its box.
+          const sw = top(".composer.touch .sw");
+          return { last: [...document.querySelectorAll(".msgs .m")].at(-1)!.getBoundingClientRect().bottom, pill: top(".composer.touch .compose").top, glow: sw.top + sw.height * 0.08 };
+        });
+        expect(clear.last).toBeLessThanOrEqual((press ? Math.min(clear.pill, clear.glow) : clear.pill) + 1);
+      }
       await shot2(page, `t15-d11-${name}`);
     });
   }
@@ -561,6 +566,113 @@ describe("0.4.0 P1 D9 strip signals", () => {
     await shot(page, "p1-d9-signals");
     await working("picta", false, "down");
     await working("crispatus", false, "down");
+  });
+});
+
+describe("0.5.1 repairs", () => {
+  const rest = (page: Page) => page.evaluate(() => {
+    const m = document.querySelector(".chat .msgs")!;
+    return { gap: m.scrollHeight - m.clientHeight - m.scrollTop, last: [...document.querySelectorAll(".msgs .m")].at(-1)!.getBoundingClientRect().bottom, pill: document.querySelector(".compose")!.getBoundingClientRect().top };
+  });
+  const recordNote = async (page: Page) => {
+    const sw = (await (await page.$("[data-testid=switcher]"))!.boundingBox())!;
+    const x = sw.x + sw.width * 0.32, y = sw.y + sw.height * 0.32;
+    await page.mouse.move(x, y); await page.mouse.down();
+    await page.waitForSelector(".radial");
+    await page.mouse.move(x - 70, y, { steps: 4 });
+    await page.waitForSelector("[data-testid=switcher].rec", { timeout: 3000 });
+    await pause(1200);
+    return { x: x - 70, y };
+  };
+
+  it("phone: a long chat opens at its end, sending jumps to it, the other device sees it, and sides are clear", async () => {
+    for (let i = 0; i < 40; i++) await receive("c4", `Line ${i}. ${"Shell logic holds. ".repeat(1 + (i % 6))}`);
+    const page = await open({ width: 390, height: 844, touch: true });
+    const other = await open({ width: 1440, height: 900 });
+    await other.click('.strip .ag[data-agent="lignorum"]');
+    await choose(page, "lignorum");
+    await page.waitForFunction(() => document.querySelectorAll(".msgs .m").length >= 40);
+    await pause(500);
+    const opened = await rest(page);
+    expect(opened.gap).toBeLessThanOrEqual(2);
+    expect(opened.pill - opened.last).toBeGreaterThanOrEqual(0);
+    expect(opened.pill - opened.last).toBeLessThanOrEqual(40);
+    await page.$eval(".chat .msgs", (e) => { e.scrollTop = 0; });
+    await pause(200);
+    await receive("c4", "Arrives while reading back.");
+    await pause(600);
+    expect(await page.$eval(".chat .msgs", (e) => e.scrollTop)).toBeLessThan(50); // reading back is left alone
+    await page.type(".compose textarea", "from the phone");
+    const sw = (await (await page.$("[data-testid=switcher]"))!.boundingBox())!;
+    const x = sw.x + sw.width * 0.32, y = sw.y + sw.height * 0.32;
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x, y - 70, { steps: 5 }); await page.mouse.up();
+    const says = (p: Page) => p.waitForFunction(() => /from the phone/.test([...document.querySelectorAll(".msgs .m")].at(-1)?.textContent ?? ""), { timeout: 5000 });
+    await says(page); await says(other);
+    await pause(500);
+    expect((await rest(page)).gap).toBeLessThanOrEqual(2);
+    const sides = await page.evaluate(() => {
+      const box = document.querySelector(".msgs")!.getBoundingClientRect();
+      const mine = [...document.querySelectorAll(".msgs .m.me")].at(-1)!.getBoundingClientRect(), theirs = [...document.querySelectorAll(".msgs .m:not(.me)")].at(-1)!.getBoundingClientRect();
+      return { right: box.right - mine.right, mineLeft: mine.left - box.left, left: theirs.left - box.left };
+    });
+    expect(sides.right).toBeLessThanOrEqual(20);
+    expect(sides.left).toBeLessThanOrEqual(20);
+    expect(sides.mineLeft).toBeGreaterThan(60);
+    await shot(page, "051-chat");
+  });
+
+  it("small phone: the recording time is on screen and uncovered; the same hold swiped up sends", async () => {
+    const page = await open({ width: 320, height: 568, touch: true });
+    await choose(page, "crispatus");
+    const at = await recordNote(page);
+    const time = await page.$eval(".rec-time", (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: innerWidth, h: innerHeight, sw: document.querySelector(".compose")!.getBoundingClientRect().top }; });
+    await shot(page, "051-recording-small");
+    expect(time.l).toBeGreaterThanOrEqual(0); expect(time.r).toBeLessThanOrEqual(time.w);
+    expect(time.t).toBeGreaterThan(0); expect(time.b).toBeLessThanOrEqual(time.sw);
+    await page.mouse.move(at.x, at.y - 90, { steps: 6 }); await page.mouse.up();
+    await until(async () => (await history("c5")).some((m) => m.file?.voice), 8000, "voice note sent from the same hold");
+  });
+
+  it("phone: a voice note that could not be sent stays on the device through a reload, and retry sends it", async () => {
+    const page = await open({ width: 390, height: 844, touch: true });
+    await choose(page, "picta");
+    await page.setRequestInterception(true);
+    let down = true;
+    page.on("request", (r) => void (down && r.method() === "POST" && /\/files/.test(r.url()) ? r.abort("failed") : r.continue()));
+    const at = await recordNote(page);
+    await page.mouse.move(at.x, at.y - 90, { steps: 6 }); await page.mouse.up();
+    await page.waitForSelector("[data-testid=retry]", { timeout: 8000 });
+    await page.reload({ waitUntil: "networkidle0" });
+    await page.waitForSelector("[data-testid=retry]", { timeout: 8000 });
+    await shot(page, "051-voice-kept");
+    expect((await history("c3")).some((m) => m.file?.voice)).toBe(false);
+    down = false;
+    await page.$eval("[data-testid=retry]", (e) => (e as HTMLElement).click());
+    await until(async () => (await history("c3")).some((m) => m.file?.voice), 8000, "kept note sent");
+    await page.waitForFunction(() => !document.querySelector("[data-testid=retry]"));
+    await page.reload({ waitUntil: "networkidle0" });
+    await pause(400);
+    expect(await page.$("[data-testid=retry]")).toBeNull();
+    expect((await history("c3")).filter((m) => m.file?.voice)).toHaveLength(1);
+  });
+
+  it("phone: with the keyboard open the header stays in the visible part; the drawer scrolls as one", async () => {
+    const page = await open({ width: 390, height: 560, touch: true });
+    await page.evaluate(() => {
+      const vv = window.visualViewport!;
+      Object.defineProperty(vv, "height", { value: 300, configurable: true });
+      Object.defineProperty(vv, "offsetTop", { value: 200, configurable: true });
+      vv.dispatchEvent(new Event("resize"));
+    });
+    const r = await page.evaluate(() => ({ bar: document.querySelector(".chat .bar")!.getBoundingClientRect().top, foot: document.querySelector(".compose")!.getBoundingClientRect().bottom }));
+    expect(r.bar).toBeGreaterThanOrEqual(200);
+    expect(r.foot).toBeLessThanOrEqual(501);
+    await page.reload({ waitUntil: "networkidle0" });
+    await page.click("[data-testid=menu]");
+    await pause(350);
+    const inner = await page.$$eval(".drawer-wrap.open .grid, .drawer-wrap.open .tree", (els) => els.map((e) => e.scrollHeight - e.clientHeight));
+    for (const n of inner) expect(n).toBeLessThanOrEqual(1);
+    await shot(page, "051-drawer");
   });
 });
 

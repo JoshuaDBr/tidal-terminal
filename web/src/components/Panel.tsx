@@ -60,10 +60,13 @@ export function Panel({ project, agent, projects = [], rev, compact, onError, on
 
 /** Where the agent is switched on, read-only here: the switches are in each project's header. */
 function AgentProjects({ agent, projects }: { agent: string; projects: HeaderProject[] }) {
-  const on = projects.flatMap((p) => p.switches.filter((s) => s.agent === agent && s.state !== "off").map((s) => ({ name: p.name, state: s.state })));
+  const all = projects.flatMap((p) => p.switches.filter((s) => s.agent === agent && s.state !== "off").map((s) => ({ name: p.name, parent: p.parent ?? null, state: s.state })));
+  // 0.5.1: an update belongs to its project: listed under it, or named with it where the agent is on the update only.
+  const under = (p: { parent: string | null }) => !!p.parent && all.some((x) => x.name === p.parent);
+  const on = all.filter((p) => !under(p)).flatMap((p) => [p, ...all.filter((u) => under(u) && u.parent === p.name)]);
   return (
     <ul className="pn-access" aria-label="Projects" data-testid="agent-projects">
-      {on.map((p) => <li key={p.name}><span>{p.name}</span><small className="muted">{p.state === "readonly" ? "read-only" : p.state}</small></li>)}
+      {on.map((p) => <li key={p.name} className={under(p) ? "update" : undefined}><span>{under(p) && <i aria-hidden="true">↳ </i>}{p.name}{p.parent && <small className="muted"> {under(p) ? "update" : `update of ${p.parent}`}</small>}</span><small className="muted">{p.state === "readonly" ? "read-only" : p.state}</small></li>)}
       {!on.length && <li className="muted">On no project yet. Its panel fills once it is.</li>}
     </ul>
   );
@@ -73,7 +76,7 @@ function Limit({ view, onSet }: { view: PanelView; onSet: (n: number) => void })
   return (
     <footer className="pn-foot">
       <span className="muted">{view.slots.length} of {view.limit} slots</span>
-      <button className="ib" aria-label="One slot fewer" disabled={view.limit <= Math.max(1, view.slots.length)} onClick={() => onSet(view.limit - 1)}>−</button>
+      <button className="ib" aria-label="One slot fewer" data-testid="slot-fewer" disabled={view.limit <= Math.max(1, view.slots.length)} onClick={() => onSet(view.limit - 1)}>−</button>
       <button className="ib" aria-label="One slot more" data-testid="slot-more" disabled={view.limit >= view.maxSlots} onClick={() => onSet(view.limit + 1)}>+</button>
     </footer>
   );

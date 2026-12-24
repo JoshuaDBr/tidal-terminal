@@ -6,7 +6,7 @@ import { registerPanelRoutes } from "./panel-api.ts";
 import type { PanelStore } from "./panel.ts";
 import { ProjectError, type ProjectStore } from "./projects.ts";
 import { specLabel } from "./spec-doc.ts";
-import type { MountSetup, MountState } from "./setup.ts";
+import type { MountSetup, MountView } from "./setup.ts";
 import type { StatusSource } from "./standing.ts";
 import { isState, SwitchError, type Switch, type SwitchStore } from "./switches.ts";
 
@@ -27,7 +27,7 @@ export interface SwitchDeps {
   panel?: PanelStore;
 }
 
-export interface HeaderSwitch extends Switch { mount: MountState; working: boolean }
+export interface HeaderSwitch extends Switch { mount: MountView; working: boolean }
 export interface HeaderProject { name: string; path: string; parent: string | null; /** 0.5.0: set once promoted, e.g. "Spec · Patch". */ profile?: string; switches: HeaderSwitch[] }
 
 /** D11 frozen-chat flag for P3: an agent's chats in a project freeze while it is Off there or out of the header. */
@@ -56,7 +56,7 @@ export function registerSwitchRoutes(app: FastifyInstance, deps: SwitchDeps, sta
     path: p.path,
     parent: p.parent ?? null,
     ...(deps.panel?.category(p.name) ? { profile: specLabel(deps.panel.category(p.name)!) } : {}),
-    switches: switches.list(p.name).map((s) => ({ ...s, mount: setup?.state(s.agent) ?? "ready", working: status.working(s.agent) })),
+    switches: switches.list(p.name).map((s) => ({ ...s, mount: setup?.view(s.agent) ?? "ready", working: status.working(s.agent) })),
   }));
   const fail = (err: unknown) => {
     if (err instanceof SwitchError || err instanceof ChatError || err instanceof ProjectError || err instanceof GuestError) return Object.assign(new Error(err.message), { statusCode: 400 });
@@ -91,13 +91,14 @@ export function registerSwitchRoutes(app: FastifyInstance, deps: SwitchDeps, sta
     const agent = String(req.body?.agent ?? "");
     if (!agents().includes(agent)) return reply.code(400).send({ error: `unknown agent "${agent}"` });
     if (setup?.settingUp(agent) && switches.state(req.params.project, agent) !== null) {
-      await setup.ensure(agent); // moves on if NanoClaw approved meanwhile, restarts if idle
+      await setup.ensure(agent).catch((err) => setup.onError?.(err)); // moves on if NanoClaw approved meanwhile, restarts if idle
       if (!setup.settingUp(agent)) return { projects: view() };
       return reply.code(409).send({ error: `${agent} is setting up`, choice: setup.state(agent) === "restart" ? "restart" : "waiting" });
     }
     return run(async () => {
       if (switches.state(req.params.project, agent) === null) switches.add(req.params.project, agent);
-      await setup?.ensure(agent);
+      // A failure is not an error here: it is tried again, and the agent's box shows how it stands (0.5.1).
+      await setup?.ensure(agent).catch((err) => setup.onError?.(err));
     });
   });
 
@@ -110,6 +111,12 @@ export function registerSwitchRoutes(app: FastifyInstance, deps: SwitchDeps, sta
   app.post<{ Params: { project: string; agent: string } }>("/api/projects/:project/switches/:agent/revert", async (req) => run(() => switches.revert(req.params.project, req.params.agent)));
 
   app.delete<{ Params: { project: string; agent: string } }>("/api/projects/:project/switches/:agent", async (req) => run(() => switches.remove(req.params.project, req.params.agent)));
+
+  /** "Try now" on "Failed to connect" (0.5.1). */
+  app.post<{ Params: { agent: string } }>("/api/agents/:agent/connect", async (req, reply) => {
+    if (!setup) return reply.code(404).send({ error: "mirrors are off" });
+    return run(() => setup.retry(req.params.agent));
+  });
 
   /** "Restart now" (D13). */
   app.post<{ Params: { agent: string } }>("/api/agents/:agent/restart-now", async (req, reply) => {

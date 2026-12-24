@@ -15,7 +15,7 @@ const H = { "tailscale-user-login": LOGIN };
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
 
-async function setup() {
+async function setup(pingMs?: number) {
   const t = tempHome("a");
   const config = resolveConfig({ allowedLogin: LOGIN, ghostly: { bin: FAKE_BIN, home: t.home, identities: [{ id: "a", profile: "a" }] } }, t.home);
   const db = openDb(":memory:");
@@ -23,7 +23,7 @@ async function setup() {
   const daemon = new ManagedDaemon({ bin: FAKE_BIN, home: t.home, profile: "a", backoffMs: 100 });
   bridge.add(new IdentityBridge("a", daemon, new Settings(db)));
   const metrics = new Metrics(db);
-  const app = await buildApp({ config, db, bridge, metrics });
+  const app = await buildApp({ config, db, bridge, metrics, pingMs });
   cleanups.push(t.done, () => bridge.stop(), () => app.close());
   await app.listen({ host: "127.0.0.1", port: 0 });
   await bridge.start();
@@ -48,6 +48,17 @@ describe("app", () => {
     expect(health.json()).toMatchObject({ ok: true });
     expect((await app.inject({ url: "/api/status", headers: H })).json()).toMatchObject({ identities: [{ id: "a", daemon: "running", connected: true }] });
     expect((await app.inject({ url: "/api/identities/zz/chats", headers: H })).statusCode).toBe(404);
+  });
+
+  it("0.5.1: the stream keeps a live browser through its pings and closes one that stopped answering", async () => {
+    const { port } = await setup(150);
+    const live = stream(port);
+    const dead = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: H, autoPong: false });
+    dead.on("error", () => {});
+    cleanups.push(() => dead.terminate());
+    await until(() => dead.readyState === WebSocket.CLOSED, 5000, "dead socket closed");
+    await until(() => live.got.filter((m) => m.type === "ping").length >= 5, 5000, "pings");
+    expect(live.ws.readyState).toBe(WebSocket.OPEN);
   });
 
   it("refuses the stream without the login", async () => {

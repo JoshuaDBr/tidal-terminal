@@ -61,7 +61,7 @@ export function Strip({ agents, current, onSelect, onReorder, variant = "strip" 
   return (
     <nav className={variant} aria-label="Agents">
       {agents.map((a, i) => (
-        <div key={a.id} className="slot">
+        <div key={a.id} className="ag-cell">
           {dropBefore === a.id && <div className="drop" />}
           <button
             ref={(el) => { items.current[i] = el; }}

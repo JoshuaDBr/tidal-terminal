@@ -34,7 +34,12 @@ export interface ChatControl {
   send(chat: string, text: string): Promise<void>;
   /** Latest message time per work-identity chat id, for sorting (D3). */
   lastMessages(): Promise<Map<string, number>>;
+  /** Messages of a chat, the work identity's own marked `mine`; without it the kickoff is never repeated. */
+  history?(chat: string, limit: number): Promise<Array<{ mine: boolean; text: string }>>;
 }
+
+/** 0.5.1: how long the owner has to answer the kickoff before it goes out once more. */
+export const KICKOFF_WAIT = 45_000;
 
 export class ChatError extends Error {}
 
@@ -58,6 +63,8 @@ export class ChatStore extends EventEmitter {
   private readonly switches: SwitchStore;
   private readonly projects: ProjectStore;
   private readonly now: () => number;
+  /** The owner is in a turn now: the kickoff arrived, so it is not sent again. */
+  working: (agent: string) => boolean = () => false;
 
   constructor(db: Db, control: ChatControl, switches: SwitchStore, projects: ProjectStore, now: () => number = Date.now) {
     super();
@@ -123,7 +130,22 @@ export class ChatStore extends EventEmitter {
       throw err;
     }
     this.changed();
+    const timer = setTimeout(() => void this.repeatKickoff(chat).catch((err) => console.warn("chats: kickoff check failed:", err instanceof Error ? err.message : err)), KICKOFF_WAIT);
+    timer.unref();
     return this.get(chat);
+  }
+
+  /**
+   * 0.5.1: a kickoff sent before the new wiring is live is lost, and the chat stays silent. Sent once more when nothing
+   * but the kickoff is in the chat (Ghostly's own "joined" line aside) and the owner is not working on it.
+   */
+  async repeatKickoff(id: string): Promise<boolean> {
+    const chat = this.list().find((c) => c.id === id);
+    if (!chat || chat.archived || this.frozen(chat) || !this.control.history || this.working(chat.owner)) return false;
+    const said = (await this.control.history(id, 20)).filter((m) => !m.text.startsWith("👋"));
+    if (said.length !== 1 || !said[0].mine) return false;
+    await this.control.send(id, said[0].text);
+    return true;
   }
 
   /** D2: archived = readable, no new messages, wiring removed. */
@@ -353,6 +375,7 @@ export function ghostlyChats(bridge: Bridge, work: string, agentIdentity: (agent
         .catch((err) => console.warn(`chats: the agent side of chat ${chat} was not removed:`, err instanceof Error ? err.message : err));
     },
     async send(chat, text) { await bridge.get(work).send(chat, text); },
+    async history(chat, limit) { return (await bridge.get(work).history(chat, limit)).map((m) => ({ mine: m.from === "me" || m.from === work, text: m.text })); },
     async lastMessages() {
       return new Map((await bridge.get(work).chats()).filter((c) => c.lastMessageAt !== null).map((c) => [c.id, c.lastMessageAt as number]));
     },

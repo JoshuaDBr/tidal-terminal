@@ -14,6 +14,15 @@ export const TWELVE_HOURS = 12 * 60 * 60 * 1000;
 /** Copy-backs and notes the server posts carry these marks, so they are never read as Mainiak's tags (one hop). */
 export const REPLY_MARK = "↳ ";
 export const NOTE_MARK = "⚑ ";
+/**
+ * 0.5.1: a line for the owner under a message that is not for them (a guest's tag, a guest's relayed answer). The agent
+ * reads it; the page does not show it (`bare`).
+ */
+const ASIDE = "\n\n⚑ Tidal: ";
+export function bare(text: string): string {
+  const at = text.lastIndexOf(ASIDE);
+  return at > 0 && !text.slice(at + 2).includes("\n") ? text.slice(0, at) : text;
+}
 /** Ghostly marks the identity's own messages `from: "me"`; both spellings mean the work identity (Mainiak or Tidal). */
 export const SELF = "me";
 /** Defence in depth: at most this many guest calls start from one chat per minute; further tags are dropped quietly. */
@@ -185,6 +194,18 @@ export class GuestStore extends EventEmitter {
     return this.switches.list(chat.project).filter((s) => s.state !== "off" && s.agent !== chat.owner).map((s) => s.agent);
   }
 
+  /** 0.5.1: Mainiak's message as it leaves. One that opens with guests' tags and does not name the owner is not the owner's. */
+  address(id: string, text: string): string {
+    const chat = this.chats.list().find((c) => c.id === id);
+    if (!chat || this.archived(chat)) return text;
+    const lead = /^\s*(?:@[A-Za-z][\w-]*[\s,:;]*(?:and\s+(?=@))?)+/.exec(text)?.[0];
+    if (!lead) return text;
+    const on = this.eligible(chat);
+    const named = tagsIn(lead, this.agents());
+    if (!named.length || !named.every((a) => on.includes(a)) || tagsIn(text, [chat.owner]).length) return text;
+    return `${text}${ASIDE}for ${named.join(" and ")}, on for this project as guest; delivered there. ${chat.owner}: no reply needed.`;
+  }
+
   // ── messages in (5.2–5.4) ──
 
   /** A work-identity chat changed: a project chat (scan new messages for tags) or a guest channel (take the reply). */
@@ -206,7 +227,7 @@ export class GuestStore extends EventEmitter {
 
   /** History with the work identity's own messages under one name, whichever spelling the source used. */
   private async history(chat: string, limit: number): Promise<GuestMessage[]> {
-    return (await this.control.history(chat, limit)).map((m) => (m.from === SELF ? { ...m, from: this.work } : m));
+    return (await this.control.history(chat, limit)).map((m) => ({ ...m, text: bare(m.text), from: m.from === SELF ? this.work : m.from }));
   }
 
   private async scan(chat: ProjectChat, m: GuestMessage): Promise<void> {
@@ -224,7 +245,7 @@ export class GuestStore extends EventEmitter {
       const why = this.refusal(chat, guest);
       if (why) {
         this.setCall(id, { state: "refused" });
-        await this.control.send(chat.id, `${NOTE_MARK}${why}`);
+        await this.control.send(chat.id, `${NOTE_MARK}${why} ${chat.owner}: no reply needed to this note.`);
       } else if (!byOwner) await this.fire(id);
     }
   }
@@ -287,7 +308,7 @@ export class GuestStore extends EventEmitter {
       if (next) await this.fire(next.id);
       return;
     }
-    const posted = await this.control.send(active.chat, `${REPLY_MARK}${ch.agent} · guest, one reply${active.linked ? " (with context)" : ""}\n${answer.text}`);
+    const posted = await this.control.send(active.chat, `${REPLY_MARK}${ch.agent} · guest, one reply${active.linked ? " (with context)" : ""}\n${answer.text}${ASIDE}from ${ch.agent}, a guest, not from Mainiak. ${target.owner}: for context only, no reply needed.`);
     this.setCall(active.id, { state: "answered", reply: answer.text, reply_message: typeof posted === "string" ? posted : null });
     const next = this.calls().find((c) => c.project === ch.project && c.guest === ch.agent && c.state === "queued");
     if (next) await this.fire(next.id);
@@ -303,7 +324,7 @@ export class GuestStore extends EventEmitter {
       const why = this.refusal(chat, call.guest);
       if (why) {
         this.setCall(id, { state: "refused" });
-        if (!this.archived(chat)) await this.control.send(call.chat, `${NOTE_MARK}${why}`);
+        if (!this.archived(chat)) await this.control.send(call.chat, `${NOTE_MARK}${why} ${chat.owner}: no reply needed to this note.`);
       } else await this.fire(id);
       this.emit("change");
     });

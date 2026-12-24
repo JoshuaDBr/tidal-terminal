@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { join } from "node:path";
 import { ChatStore, type ChatControl } from "../../server/chats.ts";
-import { GuestStore, tagsIn, TWELVE_HOURS, type GuestControl, type GuestMessage } from "../../server/guests.ts";
+import { bare, GuestStore, tagsIn, TWELVE_HOURS, type GuestControl, type GuestMessage } from "../../server/guests.ts";
 import { ProjectStore } from "../../server/projects.ts";
 import { openDb } from "../../server/state.ts";
 import { SwitchStore } from "../../server/switches.ts";
@@ -125,10 +125,26 @@ describe("guests (0.4.0 P4)", () => {
       expect(s.guests.calls()[0].state).toBe("sent");
       s.post(g, "picta-id", "Two labels are long. Ask @alleniak.");
       await s.guests.observe(g);
-      expect(s.last(s.chat.id).text).toBe("↳ picta · guest, one reply\nTwo labels are long. Ask @alleniak.");
+      expect(s.last(s.chat.id).text).toMatch(/^↳ picta · guest, one reply\nTwo labels are long\. Ask @alleniak\.\n\n⚑ Tidal: from picta, a guest, not from Mainiak\. regalis: for context only, no reply needed\.$/);
+      expect(bare(s.last(s.chat.id).text)).toBe("↳ picta · guest, one reply\nTwo labels are long. Ask @alleniak.");
       expect(s.guests.calls()[0]).toMatchObject({ state: "answered", reply: "Two labels are long. Ask @alleniak.", replyMessage: s.last(s.chat.id).id });
       await s.guests.observe(s.chat.id);
       expect(s.guests.calls()).toHaveLength(1); // one hop
+    } finally { s.done(); }
+  });
+
+  it("0.5.1: a message for a guest reaches the owner marked as not theirs, and the guest without the mark", async () => {
+    const s = await withChat();
+    try {
+      const out = s.guests.address(s.chat.id, "@picta does it read right?");
+      expect(out).toBe("@picta does it read right?\n\n⚑ Tidal: for picta, on for this project as guest; delivered there. regalis: no reply needed.");
+      expect(bare(out)).toBe("@picta does it read right?");
+      for (const same of ["does it read right, @picta?", "@picta and @regalis: look", "@lignorum look", "hello", "@picta-x look"]) expect(s.guests.address(s.chat.id, same)).toBe(same);
+      expect(s.guests.address("elsewhere", "@picta look")).toBe("@picta look");
+      s.post(s.chat.id, ME, out);
+      await s.guests.observe(s.chat.id);
+      expect(s.guests.calls()).toHaveLength(1);
+      expect(s.last(s.guestChat("picta")).text).toMatch(/does it read right\?$/);
     } finally { s.done(); }
   });
 
@@ -191,7 +207,7 @@ describe("guests (0.4.0 P4)", () => {
       expect(second).toMatchObject({ linked: first.id, state: "sent" });
       s.post(g, "picta-id", "Still yes.");
       await s.guests.observe(g);
-      expect(s.last(s.chat.id).text).toBe("↳ picta · guest, one reply (with context)\nStill yes.");
+      expect(bare(s.last(s.chat.id).text)).toBe("↳ picta · guest, one reply (with context)\nStill yes.");
     } finally { s.done(); }
   });
 

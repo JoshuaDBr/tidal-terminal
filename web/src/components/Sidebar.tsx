@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { api, type AgentView, type HeaderProject, type SidebarChat, type SidebarData, type ApprovalItem } from "../lib/api.ts";
 import { statusLabel } from "../lib/glyphs.ts";
 import { Glyph } from "./Glyph.tsx";
+import { AlertTriangle } from "./AlertTriangle.tsx";
 import { ProjectHeader } from "./ProjectHeader.tsx";
 import { Promote } from "./Promote.tsx";
 
@@ -31,6 +32,20 @@ export function Sidebar({ agents, current, onSelect, projects, allAgents, data, 
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  // 0.5.1: opening a chat takes seconds. The dialog closes at once, a row says so, and a failure shows as an error.
+  const [making, setMaking] = useState<Array<{ key: number; project: string | null; name: string }>>([]);
+  const make = (project: string | null, name: string, fn: () => Promise<SidebarData | { projects: HeaderProject[] }>) => {
+    const key = Date.now();
+    setMaking((m) => [...m, { key, project, name }]);
+    void run(fn).finally(() => setMaking((m) => m.filter((x) => x.key !== key)));
+  };
+  const makingRows = (project: string | null) => making.filter((m) => m.project === project).map((m) => <div key={m.key} className="making muted" role="status" data-testid="making">{m.name} · creating…</div>);
+  // Archive and unarchive show at once and fall back if the server refuses.
+  const [flips, setFlips] = useState<Record<string, boolean>>({});
+  const flip = (key: string, archived: boolean, fn: () => Promise<SidebarData>) => {
+    setFlips((f) => ({ ...f, [key]: archived }));
+    void run(fn).finally(() => setFlips(({ [key]: _done, ...rest }) => rest));
+  };
   // P3 6B: seen is kept on the server, the same on every device.
   const seen = data?.seen ?? {};
   const run = async (fn: () => Promise<SidebarData | { projects: HeaderProject[] }>) => {
@@ -39,7 +54,7 @@ export function Sidebar({ agents, current, onSelect, projects, allAgents, data, 
   const fold = (p: string) => setFolded((f) => { const n = { ...f, [p]: !f[p] }; localStorage.setItem("tidal.folded", JSON.stringify(n)); return n; });
   const agentOf = (id: string) => agents.find((a) => a.id === id);
 
-  const chatsOf = (p: string, archived = false) => (data?.chats ?? []).filter((c) => c.project === p && c.archived === archived).sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+  const chatsOf = (p: string, archived = false) => (data?.chats ?? []).filter((c) => c.project === p && (flips[`c:${c.id}`] ?? c.archived) === archived).sort((a, b) => b.lastMessageAt - a.lastMessageAt);
   const unread = (c: SidebarChat) => c.id !== current?.slice(3) && c.lastMessageAt > (seen[c.id] ?? c.createdAt);
   const waiting = (c: SidebarChat) => agentOf(c.owner)?.light === "waiting";
   const updatesOf = (p: string) => projects.filter((x) => x.parent === p);
@@ -48,8 +63,10 @@ export function Sidebar({ agents, current, onSelect, projects, allAgents, data, 
     const all = family(p).flatMap((n) => chatsOf(n));
     return { unread: all.some(unread), waiting: all.some(waiting) };
   };
-  const archived = new Set(data?.archivedProjects ?? []);
-  const order = (data?.order ?? projects.filter((p) => !p.parent).map((p) => p.name)).filter((n) => !archived.has(n));
+  const archived = new Set((data?.archivedProjects ?? []).filter((p) => flips[`p:${p}`] !== false));
+  for (const [k, v] of Object.entries(flips)) if (v && k.startsWith("p:")) archived.add(k.slice(2));
+  const back = (data?.archivedProjects ?? []).filter((p) => flips[`p:${p}`] === false && !data?.order.includes(p));
+  const order = (data ? [...data.order, ...back] : projects.filter((p) => !p.parent).map((p) => p.name)).filter((n) => !archived.has(n));
 
   const drop = (target: string) => {
     if (!dragging || dragging === target) return;
@@ -75,11 +92,12 @@ export function Sidebar({ agents, current, onSelect, projects, allAgents, data, 
         <span className="pc-name">{c.name}</span><small>{c.owner}{c.frozen ? " · frozen" : ""}</small>
       </button>
       <Menu items={c.archived
-        ? [["Unarchive", () => void run(() => api.chatAction(c.id, "unarchive"))], ["Delete…", () => setDialog({ kind: "delete-chat", chat: c })]]
-        : [["Rename…", () => setDialog({ kind: "rename-chat", chat: c })], ["Archive", () => void run(() => api.chatAction(c.id, "archive"))], ["Delete…", () => setDialog({ kind: "delete-chat", chat: c })]]} />
+        ? [["Unarchive", () => flip(`c:${c.id}`, false, () => api.chatAction(c.id, "unarchive"))], ["Delete…", () => setDialog({ kind: "delete-chat", chat: c })]]
+        : [["Rename…", () => setDialog({ kind: "rename-chat", chat: c })], ["Archive", () => flip(`c:${c.id}`, true, () => api.chatAction(c.id, "archive"))], ["Delete…", () => setDialog({ kind: "delete-chat", chat: c })]]} />
     </div>
   );
 
+  const failedIn = (p: string) => projects.find((x) => x.name === p)?.switches.some((s) => s.mount === "failed" && s.state !== "off") ?? false;
   const projectRow = (p: string, update = false, isArchived = false) => {
     const r = rollup(p);
     const open = !folded[p];
@@ -93,17 +111,18 @@ export function Sidebar({ agents, current, onSelect, projects, allAgents, data, 
             <span className="caret">{open ? "▾" : "▸"}</span><span className="pc-name">{p}</span>{profile && <span className="tag" title={profile}>{profile.split(" ")[0]}</span>}
             {!open && r.unread && <i className="dot" aria-label="unread" />}{!open && r.waiting && <i className="wait" aria-label="waiting">…</i>}
           </button>
-          {!isArchived && <button className="ib gear" title="Agents and access" aria-label={`Switches for ${p}`} onClick={() => setDialog({ kind: "switches", project: p })} data-testid={`gear-${p}`}>⚙{approvals.some((i) => i.project === p) && <i className="gear-dot" aria-label="approvals waiting" data-testid={`gear-dot-${p}`} />}</button>}
+          {!isArchived && <button className="ib gear" title="Agents and access" aria-label={`Switches for ${p}`} onClick={() => setDialog({ kind: "switches", project: p })} data-testid={`gear-${p}`}>⚙{failedIn(p) ? <i className="gear-alert" role="img" aria-label="an agent failed to connect" data-testid={`gear-alert-${p}`}><AlertTriangle size={12} /></i> : approvals.some((i) => i.project === p) && <i className="gear-dot" aria-label="approvals waiting" data-testid={`gear-dot-${p}`} />}</button>}
           <Menu items={isArchived
-            ? [["Unarchive", () => void run(() => api.projectAction(p, "unarchive"))], ["Delete…", () => void askDelete(p)]]
+            ? [["Unarchive", () => flip(`p:${p}`, false, () => api.projectAction(p, "unarchive"))], ["Delete…", () => void askDelete(p)]]
             : [["New chat…", () => setDialog({ kind: "new-chat", project: p })], ["Rename…", () => setDialog({ kind: "rename-project", project: p })],
                ...(projects.find((x) => x.name === p)?.profile ? [] : [["Promote…", () => setDialog({ kind: "promote", project: p })] as [string, () => void]]),
                ...(update ? [] : [
                  ...(order.indexOf(p) > 0 ? [["Move up", () => move(p, -1)] as [string, () => void]] : []),
                  ...(order.indexOf(p) >= 0 && order.indexOf(p) < order.length - 1 ? [["Move down", () => move(p, 1)] as [string, () => void]] : []),
-                 ["Archive", () => void run(() => api.projectAction(p, "archive"))] as [string, () => void]]), ["Delete…", () => void askDelete(p)]]} />
+                 ["Archive", () => flip(`p:${p}`, true, () => api.projectAction(p, "archive"))] as [string, () => void]]), ["Delete…", () => void askDelete(p)]]} />
         </div>
         {open && <div className="kids">
+          {makingRows(p)}
           {chatsOf(p).map(chatRow)}
           {!update && updatesOf(p).map((u) => projectRow(u.name, true, isArchived))}
           {chatsOf(p, true).length > 0 && <details className="arch"><summary className="muted">Archived chats ({chatsOf(p, true).length})</summary>{chatsOf(p, true).map(chatRow)}</details>}
@@ -128,13 +147,14 @@ export function Sidebar({ agents, current, onSelect, projects, allAgents, data, 
         ))}
         <div className="top sub"><span className="label">Projects</span><button className="ib" aria-label="New project" title="New project" onClick={() => setDialog({ kind: "new-project" })} data-testid="new-project">+</button></div>
         {order.map((p) => projectRow(p))}
+        {makingRows(null)}
         {archived.size > 0 && <>
           <button className="link muted" onClick={() => setShowArchived((s) => !s)}>Archived projects ({archived.size})</button>
           {showArchived && [...archived].map((p) => projectRow(p, false, true))}
         </>}
       </div>
       <div className="foot">{foot}</div>
-      {dialog && <SidebarDialog onError={onError} dialog={dialog} projects={projects} allAgents={allAgents} onClose={() => setDialog(null)} run={run} onProjects={onProjects} approvals={approvals} onApprovals={onApprovals && ((p: string) => { setDialog(null); onApprovals(p); })} />}
+      {dialog && <SidebarDialog onError={onError} dialog={dialog} projects={projects} allAgents={allAgents} onClose={() => setDialog(null)} run={run} make={make} onProjects={onProjects} approvals={approvals} onApprovals={onApprovals && ((p: string) => { setDialog(null); onApprovals(p); })} />}
     </aside>
   );
 }
@@ -160,9 +180,10 @@ function Menu({ items }: { items: Array<[string, () => void]> }) {
 }
 
 /** D2, D4, D8 dialogs: new chat (named here), new project, renames, typed deletes, and the switch header (D25 = A). */
-function SidebarDialog({ dialog: d, projects, allAgents, onClose, run, onProjects, approvals, onApprovals, onError }: {
+function SidebarDialog({ dialog: d, projects, allAgents, onClose, run, make, onProjects, approvals, onApprovals, onError }: {
   onError: (e: string) => void; dialog: Dialog; projects: HeaderProject[]; allAgents: string[]; onClose: () => void;
-  run: (fn: () => Promise<SidebarData | { projects: HeaderProject[] }>) => Promise<boolean>; onProjects: (p: HeaderProject[]) => void; approvals: ApprovalItem[]; onApprovals?: (project: string) => void;
+  run: (fn: () => Promise<SidebarData | { projects: HeaderProject[] }>) => Promise<boolean>;
+  make: (project: string | null, name: string, fn: () => Promise<SidebarData | { projects: HeaderProject[] }>) => void; onProjects: (p: HeaderProject[]) => void; approvals: ApprovalItem[]; onApprovals?: (project: string) => void;
 }) {
   const header = "project" in d ? projects.find((p) => p.name === d.project) : undefined;
   const owners = header?.switches.filter((s) => s.state !== "off").map((s) => s.agent) ?? [];
@@ -176,6 +197,7 @@ function SidebarDialog({ dialog: d, projects, allAgents, onClose, run, onProject
     setBusy(true);
     try { if (await run(fn)) onClose(); } finally { setBusy(false); }
   };
+  const start = (project: string | null, fn: () => Promise<SidebarData | { projects: HeaderProject[] }>) => { make(project, text.trim(), fn); onClose(); };
   let body: ReactNode;
   let action: [string, () => void, boolean] | null = null;
   switch (d.kind) {
@@ -188,13 +210,13 @@ function SidebarDialog({ dialog: d, projects, allAgents, onClose, run, onProject
             <label>Agent<select value={owner} onChange={(e) => setOwner(e.target.value)}>{owners.map((a) => <option key={a}>{a}</option>)}</select></label>
             <p className="muted">The agent gets a short note: the chat, the project, its access and who else is on.</p></>
         : <p className="muted">No agent is switched on for {d.project}. Use ⚙ to add one first.</p>;
-      if (owners.length) action = ["Create", () => void go(() => api.newChat(d.project, owner, text)), !text.trim()];
+      if (owners.length) action = ["Create", () => start(d.project, () => api.newChat(d.project, owner, text)), !text.trim()];
       break;
     case "new-project":
       body = <><label>Name<input autoFocus value={text} onChange={(e) => setText(e.target.value)} data-testid="project-name" /></label>
         <label>Inside<select value={parent} onChange={(e) => setParent(e.target.value)}><option value="">Top level (a project)</option>{projects.filter((p) => !p.parent).map((p) => <option key={p.name} value={p.name}>{p.name} (an update)</option>)}</select></label>
         <p className="muted">It starts with no agents and goes at the end of the list.</p></>;
-      action = ["Create", () => void go(() => api.newProject(text, parent || null)), !text.trim()];
+      action = ["Create", () => start(parent || null, () => api.newProject(text, parent || null)), !text.trim()];
       break;
     case "rename-project":
       body = <label>New name for {d.project}<input autoFocus value={text} onChange={(e) => setText(e.target.value)} /></label>;

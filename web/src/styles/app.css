@@ -9,8 +9,23 @@ button:disabled:hover{background:var(--raise)}
 .link:hover{background:none;color:var(--ink)}
 .empty{margin:auto;text-align:center}
 
+/* scroll bars (0.5.1): slim, shown while in use (lib/scrollbars.ts). Mouse screens only: phones have their own. */
+@property --sb{syntax:"<color>";inherits:true;initial-value:transparent}
+[data-sb]{--sb:transparent;transition:--sb .35s}
+[data-sb=on]{--sb:color-mix(in srgb,var(--signal) 45%,var(--line-hi))}
+@media (hover:hover) and (pointer:fine){
+  ::-webkit-scrollbar{width:9px;height:9px;background:transparent}
+  ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+  ::-webkit-scrollbar-button{display:none}
+  ::-webkit-scrollbar-thumb{background:transparent;border:2px solid transparent;border-radius:999px;background-clip:padding-box;min-height:36px}
+  [data-sb]::-webkit-scrollbar-thumb{background-color:var(--sb)}
+  .msgs::-webkit-scrollbar-track{margin-bottom:var(--sb-clear,0px)}
+  .chat:has(.composer.touch) .msgs{--sb-clear:var(--glow-h,0px)}
+  @supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:transparent transparent}[data-sb=on]{scrollbar-color:var(--sb) transparent}}
+}
+
 /* ---- laptop grid: strip | side | chat (Projects and Panel are hidden until release 2) ---- */
-.app{height:100dvh;position:relative}
+.app{height:var(--view-h,100dvh);top:var(--view-top,0);position:relative}
 .app.wide{display:grid;grid-template-columns:76px 236px minmax(0,1fr);gap:10px;padding:10px}
 .app.wide.noside{grid-template-columns:76px minmax(0,1fr)}
 .circ{display:none}
@@ -29,7 +44,7 @@ button:disabled:hover{background:var(--raise)}
 
 /* strip (D22, D23, HTML 13) */
 .strip{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0;overflow:auto}
-.strip .slot{display:flex;flex-direction:column;align-items:center;gap:6px}
+.strip .ag-cell{display:flex;flex-direction:column;align-items:center;gap:6px}
 .ag{display:flex;flex-direction:column;align-items:center;gap:5px;padding:7px 4px;border-radius:var(--rr);width:66px;background:none;touch-action:none;user-select:none}
 .ag:hover{background:color-mix(in srgb,var(--signal) 8%,transparent)}
 .ag small{font:10px var(--mono);color:var(--muted);max-width:100%;overflow:hidden;text-overflow:ellipsis}
@@ -59,15 +74,17 @@ button:disabled:hover{background:var(--raise)}
 .chat .bar b{font:600 15px var(--mono);display:block}
 .chat .bar small{font:10.5px var(--mono);color:var(--muted)}
 .chat .bar .side-toggle{width:32px;height:32px;background:none}
-.msgs{flex:1;min-height:0;padding:14px 24px;display:flex;flex-direction:column;gap:16px;overflow:auto;overscroll-behavior:contain}
-.m{display:flex;flex-direction:column;max-width:72%;align-items:flex-start}
+.msgs{flex:1;min-height:0;padding:14px 24px;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain}
+.msgs-in{flex:1 0 auto;display:flex;flex-direction:column;gap:16px}
+.msg-wrap{display:flex;flex-direction:column}
+.m{display:flex;flex-direction:column;max-width:82%;align-items:flex-start}
 .m .who{font:10.5px var(--mono);color:var(--muted);margin:0 0 4px 4px}
 .m .who .fail{color:var(--l-down)}
 .m .bub{background:var(--read);color:var(--read-ink);border-radius:var(--rr) var(--rr) var(--rr) 6px;padding:10px 15px;font-size:14px;line-height:1.5;box-shadow:var(--soft);max-width:100%;overflow-wrap:anywhere}
 .m.me{align-self:flex-end;align-items:flex-end}.m.me .who{margin:0 4px 4px 0}
 .m.me .bub{background:var(--mine);border-radius:var(--rr) var(--rr) 6px var(--rr)}
 .m .bub.bare{padding:6px}
-.m.has-card{max-width:min(560px,86%)}
+.m.has-card{max-width:min(560px,90%)}
 .md>*+*{margin-top:.55em}
 .md ul,.md ol{padding-left:1.3em}
 .md code{font:12.5px var(--mono);background:color-mix(in srgb,var(--ink) 9%,transparent);border-radius:5px;padding:1px 5px}
@@ -128,7 +145,7 @@ button:disabled:hover{background:var(--raise)}
 .app.compact .chat .bar .ib{background:var(--raise)}
 .app.compact .chat .bar b{font-size:16px}
 .app.compact .msgs{padding:18px 16px 12px}
-.app.compact .m{max-width:84%}
+.app.compact .m{max-width:90%}
 .app.compact .m .bub{font-size:15px;line-height:1.45}
 
 /* touch composer: pill on the left, the corner glow on the right; message text keeps clear of the corner (D48) */
@@ -144,7 +161,7 @@ button:disabled:hover{background:var(--raise)}
 @keyframes sp0{50%{filter:brightness(1.6)}}@keyframes sp1{50%{filter:brightness(1.6)}}
 [data-motion=reduce] .sw{animation:none!important}
 .sw.rec{background:radial-gradient(circle closest-side at 50% 50%,color-mix(in srgb,var(--l-down) 55%,transparent) 0,color-mix(in srgb,var(--l-down) 26%,transparent) 30%,color-mix(in srgb,var(--l-down) 8%,transparent) 50%,transparent 70%)}
-.sw .rec-time{position:absolute;left:58px;top:92px;font-size:13px;font-weight:600;color:var(--ink);white-space:nowrap}
+.composer.touch>.rec-time{position:absolute;z-index:3;right:14px;bottom:calc(var(--composer-h,80px) + 8px);padding:5px 11px;border-radius:999px;background:var(--panel);box-shadow:var(--soft);pointer-events:none;font-size:13px;font-weight:600;color:var(--ink);white-space:nowrap}
 /* on wide touch screens (tablet landscape) the glow sits in the chat pane's corner */
 .app.wide .composer.touch .sw{right:-190px;bottom:-190px}
 .radial{position:fixed;inset:0;z-index:40;pointer-events:none}
@@ -183,6 +200,7 @@ button:disabled:hover{background:var(--raise)}
 .settings .done{align-self:flex-end}
 /* the last message rests above the pill and the corner glow; the composer floats over the list (D11) */
 .chat:has(.composer.touch) .msgs{padding-bottom:calc(var(--composer-h,110px) + 8px)}
+.chat:has(.composer.touch) .msgs-in:has(>.msg-wrap:last-child :is(a,button:not(:disabled))){padding-bottom:calc(var(--glow-h,0px) - var(--composer-h,0px))}
 
 /* ---- release 2: send feedback (D1–D8, D11), from the send-feedback mockups ---- */
 /* D11: on touch the composer floats over the bottom of the list, no band; only the pill and the glow take touches */
@@ -194,6 +212,7 @@ button:disabled:hover{background:var(--raise)}
 .m.me.pending .bub{opacity:.55}
 .m .state{font:10.5px var(--mono);color:var(--muted);margin:5px 4px 0 0;background:none;padding:0;border-radius:0}
 .m.me.failed .bub{box-shadow:0 0 0 1.5px var(--l-down),var(--soft)}
+.m .state-row{display:flex;gap:12px}
 .m.me.failed .state{color:var(--l-down);cursor:pointer}
 .m.me.failed .state:hover{background:none}
 .m.me.failed .state u{text-decoration:underline;text-underline-offset:2px}
@@ -242,6 +261,9 @@ button:disabled:hover{background:var(--raise)}
 .ph-switch{border:1px solid var(--line);border-radius:var(--rr);padding:8px;display:flex;flex-direction:column;gap:6px;min-width:150px}
 .ph-agent{font-family:var(--mono,monospace)}
 .ph-setup{color:var(--ink-2);font-size:13px;max-width:200px}
+.ph-failed{display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-size:13px;color:var(--ink)}
+.ph-failed span{display:flex;align-items:center;gap:6px}
+.ph-failed .alert-tri,.gear-alert{color:var(--danger,#c44)}
 .ph-error{color:var(--danger,#c44);font-size:13px}
 .ph-confirm{border:1px solid var(--line);border-radius:var(--rr);padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--ground)}
 .ph-confirm p{margin:0;font-size:13px}
@@ -264,6 +286,7 @@ button:disabled:hover{background:var(--raise)}
 .tree .menu-list.up{top:auto;bottom:26px}
 .tree .gear{position:relative}
 .tree .gear-dot{position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--signal)}
+.tree .gear-alert{position:absolute;top:-1px;right:-1px;line-height:0}
 .tree .menu-list button{background:none;text-align:left;padding:6px 10px;border-radius:6px;color:var(--ink)}
 .tree .menu-list button:hover{background:var(--raise)}
 .tree details.arch summary{font-size:11.5px;padding:4px 8px;cursor:pointer}
@@ -271,6 +294,11 @@ button:disabled:hover{background:var(--raise)}
 .projects-panel input,.projects-panel select{padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--raise);color:var(--ink)}
 .frozen-note{padding:14px 20px;font-size:12.5px;text-align:center}
 .drawer .side{background:none;box-shadow:none}
+/* 0.5.1: agents and projects scroll as one list in the phone drawer; the footer stays in reach. */
+.dscroll{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain}
+.dscroll>*{flex:none}.dscroll .grid,.dscroll .tree{flex:none;overflow:visible}
+.dscroll .side{flex:1 0 auto}.dscroll .foot{position:sticky;bottom:0;margin-top:auto;background:var(--frame);z-index:21}
+.tree .making{opacity:.6;font-size:13px;padding:5px 12px}
 
 /* 0.4.0 P4 guests: notes under messages, tag suggestions */
 .guest-notes{display:flex;flex-direction:column;gap:4px;margin:2px 0 8px 44px;font-size:12px}
@@ -304,6 +332,7 @@ button.badge{border:0;cursor:pointer;font-family:inherit;line-height:inherit;col
 .pn-over{padding:0 6px}
 .pn-foot{display:flex;align-items:center;gap:6px;padding:8px 12px 12px 18px;font-size:12px}
 .pn-foot span{flex:1}
+.pn-access .update{padding-left:14px}.pn-access .update i{font-style:normal;color:var(--muted)}
 .pn-foot button:disabled,.sl-menu button:disabled{opacity:.4}
 .slot{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;flex:none;min-width:0;overflow-wrap:anywhere}
 .slot.featured{border:2px solid var(--ink-2);padding:11px 13px}

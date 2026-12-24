@@ -29,6 +29,9 @@ let t: ReturnType<typeof tempHome>, app: FastifyInstance, bridge: Bridge, proxy:
 let switches: SwitchStore;
 let chats: ChatStore;
 let guests: GuestStore;
+let setup: MountSetup;
+let clock = 0; // for the 1:25 between tries
+let refuse = false;
 let db: ReturnType<typeof openDb>;
 let mirrors: Mirrors;
 let pstore: ProjectStore;
@@ -53,7 +56,8 @@ beforeAll(async () => {
   store.create("Tidal Terminal", { body: "x" });
   store.create("0.4.0 Projects", { parent: "Tidal Terminal" });
   switches = new SwitchStore(db, () => store.list());
-  const setup = new MountSetup(db, { has: async (a) => mounted.has(a), request: async () => {}, restart: async () => {} }, status, (a) => `/m/${a}`);
+  setup = new MountSetup(db, { has: async (a) => mounted.has(a), request: async () => { if (refuse) throw new Error("refused: secret detail"); }, restart: async () => {} }, status, (a) => `/m/${a}`, () => Date.now() + clock);
+  setup.wanted = () => switches.list("Tidal Terminal").filter((s) => s.state !== "off").map((s) => s.agent);
   for (const a of ["alleniak", "regalis", "picta"]) { switches.add("Tidal Terminal", a); await setup.ensure(a); }
   switches.set("Tidal Terminal", "alleniak", "direct");
   switches.set("Tidal Terminal", "picta", "readonly");
@@ -336,5 +340,115 @@ describe("project header (0.4.0 P2 T11)", () => {
     expect(box.bottom).toBeLessThanOrEqual(box.h);
     await page.screenshot({ path: `${OUT}/p3-menu-up.png` });
     await page.close();
+  }, 60_000);
+
+  it("0.5.1: setting up shows on the agent's box; three failed tries show a triangle and Try now", async () => {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 900 });
+    refuse = true;
+    mounted.delete("lignorum");
+    db.prepare("DELETE FROM agent_mounts WHERE agent = 'lignorum'").run();
+    if (switches.state("Tidal Terminal", "lignorum") !== null) switches.remove("Tidal Terminal", "lignorum");
+    await page.goto(base, { waitUntil: "networkidle0" });
+    const gear = '[data-testid="gear-Tidal Terminal"]', alert = '[data-testid="gear-alert-Tidal Terminal"]';
+    const box = '[data-testid="ph-lignorum"]', failed = '[data-testid="ph-failed-lignorum"]', settingUp = '[data-testid="ph-setup-lignorum"]';
+    await page.click(gear);
+    await page.click('[data-testid="ph-add"]');
+    await page.click('[data-testid="ph-pick-lignorum"]');
+    await page.waitForSelector(settingUp);
+    expect(await page.$(failed)).toBeNull();
+    expect(await page.$(".ph-error")).toBeNull();
+    const fail = async () => { clock += 85_000; await setup.advanceAll(); };
+    await fail();
+    expect(await page.$(alert)).toBeNull();
+    await fail();
+    await page.waitForSelector(failed);
+    await page.waitForSelector(alert);
+    expect(await text(page, box)).toContain("Failed to connect");
+    expect(await text(page, box)).not.toContain("refused");
+    await page.screenshot({ path: `${OUT}/051-failed.png` });
+    await page.$$eval("button", (els) => (els.find((e) => e.textContent === "Done") as HTMLElement).click());
+    await page.waitForSelector(failed, { hidden: true });
+    await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 4 });
+    await (await page.$('[data-testid="project-Tidal Terminal"] .prow'))!.screenshot({ path: `${OUT}/051-gear.png` });
+    await page.click(gear);
+    await page.waitForSelector(failed);
+    await page.click('[data-testid="ph-try-lignorum"]');
+    await page.waitForSelector(settingUp);
+    await page.waitForSelector(alert, { hidden: true });
+    await fail(); await fail();
+    await page.waitForSelector(failed);
+    refuse = false;
+    await page.click('[data-testid="ph-try-lignorum"]');
+    await until(async () => /waiting for approval/.test(await text(page, box) ?? ""), 5000, "requested");
+    expect(await page.$(alert)).toBeNull();
+    await page.close();
+  }, 60_000);
+
+  it("0.5.1: small phone: every agent in the drawer can be pressed, and projects follow below in one scroll", async () => {
+    for (const [w, h] of [[320, 568], [360, 560], [375, 667]]) {
+      const page = await browser.newPage();
+      await page.setViewport({ width: w, height: h, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      await page.goto(base, { waitUntil: "networkidle0" });
+      await page.$eval(".chat .bar button", (e) => (e as HTMLElement).click());
+      await page.waitForSelector(".drawer-wrap.open .grid [data-agent]");
+      await new Promise((r) => setTimeout(r, 300));
+      const seen = await page.evaluate(() => {
+        const wrap = document.querySelector(".drawer-wrap.open")!;
+        const scroll = wrap.querySelector<HTMLElement>("[data-testid=drawer-scroll]")!;
+        const agents = [...wrap.querySelectorAll<HTMLElement>(".grid [data-agent]")].map((e) => {
+          e.scrollIntoView({ block: "center" });
+          const r = e.getBoundingClientRect();
+          return [0.15, 0.5, 0.85].every((k) => e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height * k)));
+        });
+        const grid = wrap.querySelector(".grid")!.getBoundingClientRect(), tree = wrap.querySelector(".tree")!.getBoundingClientRect();
+        const inner = [".grid", ".tree"].map((s) => { const e = wrap.querySelector(s)!; return e.scrollHeight - e.clientHeight; });
+        scroll.scrollTop = 0;
+        return { agents, gap: tree.top - grid.bottom, inner };
+      });
+      expect(seen.agents).toEqual(AGENTS.map(() => true));
+      expect(seen.gap).toBeGreaterThanOrEqual(0);
+      expect(Math.max(...seen.inner)).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: `${OUT}/051-phone-${w}.png` });
+      const last = AGENTS.at(-1)!;
+      const at = await page.$eval(`.drawer-wrap.open [data-agent=${last}]`, (e) => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+      await page.touchscreen.tap(at[0], at[1]);
+      await until(async () => (await page.$eval(".chat .bar b", (e) => e.textContent))?.includes(last) ?? false, 3000, "agent chosen");
+      await page.close();
+    }
+  }, 60_000);
+
+  it("0.5.1: desktop: slim scroll bar shows while in use, vanishes, and ends above the corner glow; no boxes on the agent bar", async () => {
+    // Headless hides scroll bars unless told not to.
+    const b = await puppeteer.launch({ executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium", headless: true, args: ["--no-sandbox", "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4"], ignoreDefaultArgs: ["--hide-scrollbars"] });
+    try {
+      const page = await b.newPage();
+      await page.setViewport({ width: 1280, height: 800 });
+      await page.goto(base, { waitUntil: "networkidle0" });
+      await page.waitForSelector(".strip .ag");
+      expect(await page.$$eval(".strip>div", (els) => els.map((e) => { const s = getComputedStyle(e); return [s.borderTopWidth, s.backgroundColor, s.padding].join(" "); }))).toEqual(AGENTS.map(() => "0px rgba(0, 0, 0, 0) 0px"));
+      await page.addStyleTag({ content: ".msgs-in{min-height:3000px}" });
+      await new Promise((r) => setTimeout(r, 1600));
+      const area = await page.$eval(".msgs", (e) => { const r = e.getBoundingClientRect(); return { width: (e as HTMLElement).offsetWidth - e.clientWidth, x: r.right - 9, y: r.top, h: r.height, bottom: r.bottom, chat: e.closest(".chat")!.getBoundingClientRect().bottom, color: getComputedStyle(e).getPropertyValue("--sb") }; });
+      expect(area.width).toBe(9);
+      expect(area.color).toBe("rgba(0, 0, 0, 0)");
+      const clip = { x: area.x, y: area.y, width: 9, height: area.h };
+      const at = async (name: string) => page.screenshot({ clip, captureBeyondViewport: false, path: `${OUT}/${name}.png` });
+      await at("051-bar-idle");
+      await page.$eval(".msgs", (e) => { e.scrollTop = 0; e.scrollTop = e.scrollHeight - e.clientHeight - 1; });
+      await new Promise((r) => setTimeout(r, 500));
+      expect(await page.$eval(".msgs", (e) => (e as HTMLElement).dataset.sb)).toBe("on");
+      await page.screenshot({ captureBeyondViewport: false, path: `${OUT}/051-bar.png` });
+      await at("051-bar-on");
+      // The bar's end keeps 140px from the pane's corner.
+      const clear = await page.$eval(".msgs", (e) => parseFloat(getComputedStyle(e).getPropertyValue("--sb-clear")));
+      expect(clear + area.chat - area.bottom).toBeGreaterThanOrEqual(140);
+      await until(async () => (await page.$eval(".msgs", (e) => getComputedStyle(e).getPropertyValue("--sb"))) === "rgba(0, 0, 0, 0)", 4000, "bar gone");
+      await at("051-bar-gone");
+      // The mouse over the bar brings it back, so it can be grabbed.
+      await page.mouse.move(area.x + 4, area.y + 60);
+      await page.mouse.move(area.x + 4, area.y + 64);
+      await until(async () => (await page.$eval(".msgs", (e) => (e as HTMLElement).dataset.sb)) === "on", 800, "bar on hover");
+    } finally { await b.close(); }
   }, 60_000);
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Circuitry } from "./components/Circuitry.tsx";
 import { ChatView } from "./components/ChatView.tsx";
 import { Panel } from "./components/Panel.tsx";
@@ -10,7 +10,8 @@ import { SettingsPanel } from "./components/Settings.tsx";
 import { Strip } from "./components/Strip.tsx";
 import { api, openStream, type AgentView, type ChatMessage, type HeaderProject, type Message, type SidebarData, type ApprovalItem } from "./lib/api.ts";
 import { standingName } from "../../server/panel-path.ts";
-import { newPending, prune, withPending, type PendingSend } from "./lib/delivery.ts";
+import { landed, newPending, pendingVoice, prune, withPending, type PendingSend } from "./lib/delivery.ts";
+import { outbox } from "./lib/outbox.ts";
 import { statusLabel } from "./lib/glyphs.ts";
 import { useDeviceSettings, useLayout } from "./lib/settings.ts";
 
@@ -46,16 +47,23 @@ export function App() {
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [approvalsOpen, setApprovalsOpen] = useState<string | null>(null); // the project filter; "" = all projects
   const loadProjects = useCallback(() => {
-    api.projects().then(setProjects, () => setProjects(null));
-    api.approvals().then((r) => setApprovals(r.items), () => setApprovals([]));
-    api.sidebar().then(setSidebar, () => setSidebar(null));
+    // A failed load keeps what is shown: a dropped connection must not close the open project chat (0.5.1).
+    api.projects().then(setProjects, () => {});
+    api.approvals().then((r) => setApprovals(r.items), () => {});
+    api.sidebar().then(setSidebar, () => {});
   }, []);
-  useEffect(loadProjects, [loadProjects]);
+  useEffect(loadProjects, [loadProjects, live]);
+  // Counts what the stream brought per chat, so a slower history answer never replaces newer messages.
+  const streamed = useRef<Record<string, number>>({});
 
   useEffect(() => openStream((m) => {
     if (m.type === "agents") { setIdentity(m.identity); setAgents(m.agents); }
     if (m.type === "projects") { loadProjects(); setPanelRev((n) => n + 1); }
-    if (m.type === "chat") setChats((c) => ({ ...c, [`${m.identity}/${m.chat}`]: m.messages }));
+    if (m.type === "chat") {
+      const k = `${m.identity}/${m.chat}`;
+      streamed.current[k] = (streamed.current[k] ?? 0) + 1;
+      setChats((c) => ({ ...c, [k]: m.messages }));
+    }
   }, setLive), [loadProjects]);
 
   // First time: the first agent in his strip; after that, the last standing chat (§7).
@@ -68,19 +76,21 @@ export function App() {
   }, [projectChat?.id, projectChat?.lastMessageAt]);
   const key = identity && agent ? `${identity}/${agent.chat}` : null;
 
+  const [visible, setVisible] = useState(() => document.visibilityState === "visible");
+  // Loaded on opening a chat, and again whenever the stream or the page comes back.
   useEffect(() => {
-    if (!identity || !agent || !live) return;
+    if (!identity || !agent || !live || !visible) return;
     let gone = false;
+    const k = `${identity}/${agent.chat}`, before = streamed.current[k];
     setLoading(true);
     api.history(identity, agent.chat).then(
-      (r) => { if (!gone) setChats((c) => ({ ...c, [`${identity}/${agent.chat}`]: r.messages })); },
+      (r) => { if (!gone && streamed.current[k] === before) setChats((c) => ({ ...c, [k]: r.messages })); },
       (e: Error) => { if (!gone) setError(e.message); },
     ).finally(() => { if (!gone) setLoading(false); });
     return () => { gone = true; };
-  }, [identity, agent?.chat, live, agent?.state === "down"]);
+  }, [identity, agent?.chat, live, visible, agent?.state === "down"]);
 
   // P1 D9 unread: the open standing chat, while the page is visible, is seen; so is anything arriving in it.
-  const [visible, setVisible] = useState(() => document.visibilityState === "visible");
   useEffect(() => {
     const on = () => setVisible(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", on);
@@ -90,8 +100,22 @@ export function App() {
     if (!projectChat && agent?.unread && visible && live) api.seen(agent.id).catch(() => { /* next change retries */ });
   }, [agent?.id, agent?.unread, visible, live]);
 
+  // Voice notes this device still holds from an earlier visit come back as not delivered (0.5.1).
+  useEffect(() => {
+    outbox.all().then((notes) => setPending((all) => {
+      const out = { ...all };
+      for (const n of notes) {
+        const k = `${n.identity}/${n.chat}`;
+        if (!(out[k] ?? []).some((p) => p.localId === n.id)) out[k] = [...(out[k] ?? []), pendingVoice(n.id, n.name, n.note, URL.createObjectURL(n.note), "failed")];
+      }
+      return out;
+    }), () => { /* no storage on this device: notes are kept while the page is open */ });
+  }, []);
+  const release = (p: PendingSend) => { if (p.voice) outbox.remove(p.localId).catch(() => {}); };
+
   // History now holding a pending send replaces it; the daemon's delivery governs from there (D1).
   useEffect(() => {
+    for (const [k, list] of Object.entries(pending)) for (const p of list) if (p.voice && landed(p, chats[k] ?? [])) release(p);
     setPending((all) => {
       let changed = false;
       const out: Record<string, PendingSend[]> = {};
@@ -102,15 +126,16 @@ export function App() {
       }
       return changed ? out : all;
     });
-  }, [chats]);
+  }, [chats, pending]);
 
   const patchPending = (k: string, localId: string, patch: Partial<PendingSend>) =>
     setPending((all) => ({ ...all, [k]: (all[k] ?? []).map((p) => (p.localId === localId ? { ...p, ...patch } : p)) }));
 
   const post = async (k: string, id: string, chat: string, p: PendingSend) => {
     try {
-      const r = await api.send(id, chat, p.text);
+      const r = p.voice ? await api.upload(id, chat, p.voice.note, p.voice.name, true) : await api.send(id, chat, p.text);
       patchPending(k, p.localId, { messageId: r.messageId, state: r.delivery ?? "sent" });
+      release(p); // the server has it
     } catch (e) {
       patchPending(k, p.localId, { state: "failed" });
       setError((e as Error).message);
@@ -122,6 +147,22 @@ export function App() {
     const p = newPending(text, chats[key] ?? []);
     setPending((all) => ({ ...all, [key]: [...(all[key] ?? []), p] }));
     void post(key, identity, agent.chat, p);
+  };
+
+  // 0.5.1: a voice note is kept on this device first, then sent like a text: pending, delivered, or failed with a retry.
+  const sendVoice = async (note: Blob, name: string) => {
+    if (!identity || !agent || !key) return;
+    const id = identity, chat = agent.chat, k = key;
+    const p = pendingVoice(`note-${crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`}`, name, note, URL.createObjectURL(note));
+    setPending((all) => ({ ...all, [k]: [...(all[k] ?? []), p] }));
+    await outbox.put({ id: p.localId, identity: id, chat, name, note }).catch(() => {});
+    void post(k, id, chat, p);
+  };
+  const discard = (m: ChatMessage) => {
+    if (!key) return;
+    outbox.remove(m.id).catch(() => {});
+    if (m.audio) URL.revokeObjectURL(m.audio.url);
+    setPending((all) => ({ ...all, [key]: (all[key] ?? []).filter((p) => p.localId !== m.id) }));
   };
 
   // D6: a failed message. With a daemon id, the daemon sends it again; a POST that never reached it is posted again.
@@ -183,7 +224,7 @@ export function App() {
       {agent && identity ? (
         <ChatView
           agent={agent} identity={identity} messages={shown} loading={loading}
-          compact={compact} touch={touch} sideOpen={side} returnSends={settings.returnSends} onSend={send} onRetry={(m) => void retry(m)}
+          compact={compact} touch={touch} sideOpen={side} returnSends={settings.returnSends} onSend={send} onRetry={(m) => void retry(m)} onVoice={(n, name) => void sendVoice(n, name)} onDiscard={discard}
           onMenu={() => setDrawer(true)} onToggleSide={() => setSide((s) => !s)}
           onPanel={panelProps ? () => (compact ? setPanelDrawer(true) : setPanel((p) => !p)) : undefined} panelOpen={compact ? panelDrawer : panel}
           onAgents={() => setDrawer(true)} onChat={closeDrawer} onPress={press}
@@ -196,12 +237,14 @@ export function App() {
       {panelProps && compact && <Drawer right label="Panel" open={panelDrawer} onClose={closePanel}><Panel {...panelProps} rev={panelRev} compact onError={setError} onClose={closePanel} /></Drawer>}
       {compact && (
         <Drawer open={drawer} onClose={closeDrawer}>
+          <div className="dscroll" data-testid="drawer-scroll">
           <div className="dtop">
             <span className="label">Agents</span>
             <button className="ib" onClick={closeDrawer} aria-label="Close" data-testid="drawer-close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg></button>
           </div>
           <Strip agents={agents} current={agent?.id ?? null} onSelect={select} variant="grid" />
           {projects ? <Sidebar {...sideProps} standing={false} /> : <div className="foot">{foot}</div>}
+          </div>
         </Drawer>
       )}
       {(error || !live) && <div className={`toast${error ? " err" : ""}`} role="status" onClick={() => setError(null)}>{error ?? "reconnecting"}</div>}

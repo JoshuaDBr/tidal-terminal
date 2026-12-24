@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { clock, IDLE, RADIAL, step, type Effect, type Gesture, type GestureEvent } from "../lib/gesture.ts";
 
 /** Where the radial options sit from the thumb, in px. */
@@ -60,14 +61,14 @@ export function SendSwitcher({ recording, held, elapsed, sending = false, onEffe
         aria-label={recording ? "Voice note recording: swipe up to send, down to discard" : "Send: swipe up. Hold for the switcher"}
         onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel}
         onContextMenu={(e) => e.preventDefault()}
-      >
-        {recording && (
-          <span className="rec-time mono" aria-live="polite">
-            <i className="rec-dot" aria-hidden="true" />{clock(elapsed)}{held && " · held"}
-          </span>
-        )}
-      </div>
-      {gesture.phase === "radial" && (
+      />
+      {recording && (
+        <span className="rec-time mono" role="timer">
+          <i className="rec-dot" aria-hidden="true" />{clock(elapsed)}{held && " · held"}
+        </span>
+      )}
+      {/* On the page itself: inside the chat, the chat's own effects would move and clip it (tablet landscape). */}
+      {gesture.phase === "radial" && createPortal(
         <div className="radial" aria-hidden="true">
           {RADIAL.map((o) => {
             const a = (o.angle * Math.PI) / 180;
@@ -79,8 +80,7 @@ export function SendSwitcher({ recording, held, elapsed, sending = false, onEffe
             );
           })}
           <span className="origin" style={{ left: gesture.x, top: gesture.y }} />
-        </div>
-      )}
+        </div>, document.body)}
     </>
   );
 }

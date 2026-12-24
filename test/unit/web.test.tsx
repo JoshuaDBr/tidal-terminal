@@ -37,10 +37,15 @@ describe("T17 send-switcher", () => {
   it("release at the centre picks nothing", () => {
     expect(run([ev("down", 300, 600, 0), ev("tick", 300, 600, HOLD_MS), ev("up", 302, 601, HOLD_MS + 90)]).effects).toEqual(["radial"]);
   });
-  it("dwelling on Voice starts recording without lifting", () => {
+  it("dwelling on Voice starts recording without lifting; lifting is harmless; the same hold up sends, down discards", () => {
     const { g, effects } = run([ev("down", 300, 600, 0), ev("tick", 300, 600, HOLD_MS), ev("move", 240, 600, HOLD_MS + 20), ev("tick", 240, 600, HOLD_MS + 20 + DWELL_MS)]);
     expect(effects).toEqual(["radial", "voice-start"]);
-    expect(g).toEqual(IDLE);
+    expect(g).toMatchObject({ phase: "press", voice: true });
+    const to = [ev("down", 300, 600, 0), ev("tick", 300, 600, HOLD_MS), ev("move", 240, 600, HOLD_MS + 20), ev("tick", 240, 600, HOLD_MS + 20 + DWELL_MS)];
+    const at = HOLD_MS + DWELL_MS;
+    expect(run([...to, ev("up", 240, 600, at + 100)]).effects).toEqual(["radial", "voice-start"]);
+    expect(run([...to, ev("move", 240, 480, at + 200), ev("up", 240, 480, at + 220)]).effects).toEqual(["radial", "voice-start", "voice-send"]);
+    expect(run([...to, ev("move", 240, 720, at + 200), ev("up", 240, 720, at + 220)]).effects).toEqual(["radial", "voice-start", "voice-discard"]);
   });
   it("moving before the hold time is not a hold", () => {
     expect(run([ev("down", 300, 600, 0), ev("move", 320, 600, 100), ev("tick", 320, 600, HOLD_MS + 10)]).effects).toEqual([]);

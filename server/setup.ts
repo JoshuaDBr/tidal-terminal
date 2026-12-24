@@ -39,7 +39,14 @@ export function cliMounts(group: (agent: string) => string | undefined, bin = "n
   };
 }
 
+/** How long after a try has failed (or gone unanswered) the next one goes out by itself (0.5.1). */
+export const RETRY_MS = 85_000;
+/** Tries in a row that may fail before Tidal stops and shows "Failed to connect" (0.5.1). */
+export const MAX_TRIES = 3;
+
 export type MountState = "none" | "requested" | "restart" | "ready";
+/** What the project settings show: "failed" once the tries are used up, until "Try now". */
+export type MountView = MountState | "failed";
 
 /**
  * First-add setup (D12, D13). "+" on an agent with no mount requests one; the switch shows "setting up" until the
@@ -53,6 +60,11 @@ export class MountSetup extends EventEmitter {
   private readonly hostDir: (agent: string) => string;
   private readonly now: () => number;
   onError?: (err: unknown) => void;
+  /** Agents switched on for any project: one with no mount state had its request fail, and is asked for again (0.5.1). */
+  wanted: () => string[] = () => [];
+  /** Failed tries in a row, and when the last one failed. In memory: a restart of Tidal starts the count again. */
+  private readonly failures = new Map<string, { count: number; at: number }>();
+  private readonly running = new Map<string, Promise<void>>();
 
   constructor(db: Db, control: MountControl, status: StatusSource, hostDir: (agent: string) => string, now: () => number = Date.now) {
     super();
@@ -68,34 +80,77 @@ export class MountSetup extends EventEmitter {
     return (this.db.prepare("SELECT state FROM agent_mounts WHERE agent = ?").get(agent) as { state: MountState } | undefined)?.state ?? "none";
   }
 
+  view(agent: string): MountView {
+    return this.failed(agent) ? "failed" : this.state(agent);
+  }
+
   settingUp(agent: string): boolean {
-    const s = this.state(agent);
+    const s = this.view(agent);
     return s === "requested" || s === "restart";
+  }
+
+  private failed(agent: string): boolean {
+    return (this.failures.get(agent)?.count ?? 0) >= MAX_TRIES;
+  }
+
+  /** "Try now": a fresh set of tries, the first at once. Not awaited: the settings show "setting up" meanwhile. */
+  retry(agent: string): void {
+    if (!this.failed(agent)) return;
+    this.failures.delete(agent);
+    this.emit("change", agent);
+    void this.work(agent).catch((err) => this.onError?.(err));
   }
 
   /** Called on "+": nothing if ready; otherwise check, request if missing, and move on as far as possible. */
   async ensure(agent: string): Promise<MountState> {
     if (this.state(agent) === "ready") return "ready";
-    if (this.state(agent) === "none") {
-      if (await this.control.has(agent)) this.set(agent, "ready"); // mounted earlier (by hand or a past add): no restart
-      else { await this.control.request(agent, this.hostDir(agent)); this.set(agent, "requested"); }
-    }
-    await this.advance(agent);
+    if (this.failed(agent)) this.failures.delete(agent); // "+" on a failed agent is a new start, like "Try now"
+    await this.work(agent);
     return this.state(agent);
+  }
+
+  /** One step at a time per agent, so NanoClaw never gets two requests for one mount. Failures are counted here. */
+  private work(agent: string): Promise<void> {
+    const running = this.running.get(agent);
+    if (running) return running;
+    const p = (async () => {
+      if (this.state(agent) === "none") await this.ask(agent);
+      await this.advance(agent);
+      this.failures.delete(agent);
+    })().catch((err) => {
+      // Counted from the failure, not the start: a request that got no answer may still be in progress.
+      const count = (this.failures.get(agent)?.count ?? 0) + 1;
+      this.failures.set(agent, { count, at: this.now() });
+      if (count < MAX_TRIES) setTimeout(() => void this.advanceAll(), RETRY_MS).unref();
+      else this.emit("change", agent);
+      throw err;
+    }).finally(() => this.running.delete(agent));
+    this.running.set(agent, p);
+    return p;
+  }
+
+  private async ask(agent: string): Promise<void> {
+    if (await this.control.has(agent)) return this.set(agent, "ready"); // mounted earlier (by hand or a past add): no restart
+    await this.control.request(agent, this.hostDir(agent));
+    this.set(agent, "requested");
   }
 
   /** "Restart now" (D13): cuts a turn in progress off. */
   async restartNow(agent: string): Promise<void> {
     if (this.state(agent) !== "restart") throw new Error(`${agent} has no restart waiting`);
     await this.control.restart(agent);
+    this.failures.delete(agent);
     this.set(agent, "ready");
   }
 
   /** Polled from the sweep and on status changes: approved mounts move to restart; idle agents restart. */
   async advanceAll(): Promise<void> {
     const rows = this.db.prepare("SELECT agent FROM agent_mounts WHERE state != 'ready'").all() as Array<{ agent: string }>;
-    for (const r of rows) {
-      try { await this.advance(r.agent); } catch (err) { this.onError?.(err); }
+    const unasked = this.wanted().filter((a) => this.state(a) === "none");
+    for (const agent of new Set([...unasked, ...rows.map((r) => r.agent)])) {
+      const f = this.failures.get(agent);
+      if (f && (f.count >= MAX_TRIES || this.now() - f.at < RETRY_MS)) continue;
+      try { await this.work(agent); } catch (err) { this.onError?.(err); }
     }
   }
 

@@ -11,7 +11,7 @@ import { SendPulse } from "./SendPulse.tsx";
  * A standing chat (D17, D24). Header: the agent card only, glyph, light and state (D2). Messages live from the
  * stream; cards answered here or anywhere show the chosen button (D4).
  */
-export function ChatView({ agent, identity, messages, loading, compact, touch, sideOpen, returnSends, onMenu, onToggleSide, onAgents, onChat, onPress, onSend, onRetry, project, onPanel, panelOpen }: {
+export function ChatView({ agent, identity, messages, loading, compact, touch, sideOpen, returnSends, onMenu, onToggleSide, onAgents, onChat, onPress, onSend, onVoice, onRetry, onDiscard, project, onPanel, panelOpen }: {
   agent: AgentView; identity: string; messages: ChatMessage[]; loading: boolean; compact: boolean; touch: boolean; sideOpen: boolean;
   /** 0.4.0 P3: a project chat. Frozen (owner Off or out, D11) and archived chats (D2) are readable, with no composer. */
   project?: { id: string; name: string; project: string; frozen: boolean; archived: boolean };
@@ -20,10 +20,15 @@ export function ChatView({ agent, identity, messages, loading, compact, touch, s
   onPanel?: () => void; panelOpen?: boolean;
   onMenu: () => void; onToggleSide: () => void; onAgents: () => void; onChat: () => void; onPress: (m: Message, button: string) => Promise<void>;
   onSend: (text: string) => void; onRetry: (m: ChatMessage) => void;
+  onVoice: (note: Blob, name: string) => void; onDiscard: (m: ChatMessage) => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const lastTop = useRef(0);
+  const chatKey = `${identity}/${agent.chat}`;
+  const toEnd = () => { const el = list.current; if (el && stick.current) el.scrollTop = el.scrollHeight; };
   const { pulse, id: pulseId } = latestPulse(messages);
   const isSeen = useMemo(() => seenBy(agent.id), [agent.id]);
 
@@ -33,16 +38,30 @@ export function ChatView({ agent, identity, messages, loading, compact, touch, s
     if (!el || !composer || typeof ResizeObserver === "undefined") return;
     const room = () => {
       const bottom = el.getBoundingClientRect().bottom;
-      const tops = [composer, ...composer.querySelectorAll<HTMLElement>(".compose,.sw")].map((x) => x.getBoundingClientRect().top);
-      el.style.setProperty("--composer-h", `${Math.ceil(bottom - Math.min(...tops))}px`);
-      // The room changed under the list: a list that followed the newest message keeps following it.
-      if (stick.current && list.current) list.current.scrollTop = list.current.scrollHeight;
+      const pill = composer.querySelector(".compose")!.getBoundingClientRect(), glow = composer.querySelector(".sw")?.getBoundingClientRect();
+      // 0.5.1: the newest message rests just above the text box. One with something to press rests above the glow,
+      // which would take the press (its circle covers 84% of its box).
+      el.style.setProperty("--composer-h", `${Math.ceil(bottom - pill.top)}px`);
+      if (glow) el.style.setProperty("--glow-h", `${Math.ceil(bottom - glow.top - glow.height * 0.08)}px`);
+      toEnd(); // the room changed under the list: a list that followed the newest message keeps following it
     };
     const ro = new ResizeObserver(room);
     room();
     ro.observe(composer);
+    ro.observe(composer.querySelector(".compose")!);
     return () => ro.disconnect();
-  }, [touch, agent.id]);
+  }, [touch, chatKey, project?.archived, project?.frozen]);
+
+  // 0.5.1: the list's scroll bar ends just above the corner glow, which reaches 70% of its radius (140px with a gap).
+  useLayoutEffect(() => {
+    const el = section.current, msgs = list.current;
+    if (touch || !el || !msgs || typeof ResizeObserver === "undefined") return;
+    const clear = () => msgs.style.setProperty("--sb-clear", `${Math.max(0, Math.ceil(140 - (el.getBoundingClientRect().bottom - msgs.getBoundingClientRect().bottom)))}px`);
+    const ro = new ResizeObserver(clear);
+    clear();
+    ro.observe(msgs);
+    return () => { ro.disconnect(); msgs.style.removeProperty("--sb-clear"); };
+  }, [touch]);
 
   const chosen = useMemo(() => {
     const out = new Map<string, string>();
@@ -54,11 +73,27 @@ export function ChatView({ agent, identity, messages, loading, compact, touch, s
   }, [messages]);
 
   // Follow new messages while the reader is at the bottom; leave them be while they scroll back.
-  useLayoutEffect(() => {
-    const el = list.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages]);
-  useLayoutEffect(() => { stick.current = true; }, [agent.id]);
+  // A newly opened chat starts at its newest message, so this comes before the scroll.
+  useLayoutEffect(() => { stick.current = true; }, [chatKey]);
+  useLayoutEffect(toEnd, [messages, chatKey]);
+  // Pictures, players and notes that grow after the first scroll, and a list that changes height (the keyboard).
+  useEffect(() => {
+    if (!list.current || !inner.current || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(toEnd);
+    ro.observe(list.current);
+    ro.observe(inner.current);
+    return () => ro.disconnect();
+  }, []);
+  // Only the reader moving up lets go of the newest message; content growing below never does.
+  const scrolled = () => {
+    const el = list.current!;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) stick.current = true;
+    else if (el.scrollTop < lastTop.current) stick.current = false;
+    lastTop.current = el.scrollTop;
+  };
+  // After I send, the list goes to my message, wherever I was reading.
+  const sendText = (text: string) => { stick.current = true; onSend(text); };
+  const sendVoice = (note: Blob, name: string) => { stick.current = true; onVoice(note, name); };
 
   const label = `# ${agent.id}`;
   // 0.4.0 P4: guest calls for this project chat; refreshed as its messages change (tags, copy-backs and notes are messages).
@@ -92,19 +127,21 @@ export function ChatView({ agent, identity, messages, loading, compact, touch, s
       </header>
       <SendPulse pulse={pulse} id={pulseId} />
       {!touch && <div className="glow" aria-hidden="true" data-testid="glow" />}
-      <div className="msgs" ref={list} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+      <div className="msgs" ref={list} onScroll={scrolled}>
+        <div className="msgs-in" ref={inner}>
         {loading && !messages.length && <div className="empty label">loading</div>}
         {!loading && !messages.length && <div className="empty label">no messages yet</div>}
         {messages.map((m) => (
           <div key={m.id} className="msg-wrap">
-            <MessageView message={m} identity={identity} agent={agent.id} glyph={agent.glyph} isSeen={isSeen} chosen={chosen.get(m.id) ?? null} onPress={onPress} onRetry={onRetry} project={project && !project.archived ? project.project : undefined} />
+            <MessageView message={m} identity={identity} agent={agent.id} glyph={agent.glyph} isSeen={isSeen} chosen={chosen.get(m.id) ?? null} onPress={onPress} onRetry={onRetry} onDiscard={onDiscard} project={project && !project.archived ? project.project : undefined} />
             {guests && <GuestNotes view={guests} message={m.id} acting={acting} onAct={guestAct} />}
           </div>
         ))}
+        </div>
       </div>
       {project && (project.archived || project.frozen)
         ? <div className="frozen-note muted" data-testid="chat-frozen">{project.archived ? "Archived: readable, no new messages. Unarchive from the sidebar." : `Frozen: ${agent.id} is Off or out of ${project.project}. Readable until switched back on.`}</div>
-        : <Composer key={`${agent.id}/${agent.chat}`} identity={identity} chat={agent.chat} label={label} touch={touch} returnSends={returnSends} sending={pulse === "sending"} onSend={onSend} onAgents={onAgents} onChat={onChat} tags={guests?.eligible} />}
+        : <Composer key={`${agent.id}/${agent.chat}`} identity={identity} chat={agent.chat} label={label} touch={touch} returnSends={returnSends} sending={pulse === "sending"} onSend={sendText} onVoice={sendVoice} onAgents={onAgents} onChat={onChat} tags={guests?.eligible} />}
     </section>
   );
 }

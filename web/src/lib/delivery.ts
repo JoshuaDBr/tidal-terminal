@@ -14,6 +14,8 @@ export interface PendingSend {
   messageId?: string;
   /** My messages with this text that history held when this one was sent: a later one is this message. */
   known: string[];
+  /** A voice note (0.5.1): its file name, which history shows too, and a local address to play it from. */
+  voice?: { name: string; url: string; note: Blob };
 }
 
 let next = 0;
@@ -22,9 +24,15 @@ export function newPending(text: string, history: Message[]): PendingSend {
   return { localId: `local-${Date.now().toString(36)}-${next}`, text, state: "sending", known: history.filter((m) => m.from === "me" && m.text === text).map((m) => m.id) };
 }
 
+/** A voice note on its way. Its id is the one it is kept under on this device. */
+export function pendingVoice(localId: string, name: string, note: Blob, url: string, state = "sending"): PendingSend {
+  return { localId, text: name, state, known: [], voice: { name, url, note } };
+}
+
 /** Whether history already holds this pending send (so the real message replaces it, D1). */
 export function landed(p: PendingSend, history: Message[], claimed: Set<string> = new Set()): boolean {
   if (p.messageId) return history.some((m) => m.id === p.messageId);
+  if (p.voice) return history.some((m) => m.from === "me" && m.file?.name === p.voice!.name);
   // The stream can bring the message before the POST answers: the first new message of mine with the same text.
   return history.some((m) => m.from === "me" && m.text === p.text && !p.known.includes(m.id) && !claimed.has(m.id));
 }
@@ -35,7 +43,7 @@ export function withPending(history: Message[], pending: PendingSend[]): ChatMes
   const shown = pending.filter((p) => !landed(p, history, claimed));
   if (!shown.length) return history;
   const chat = history[0]?.chat ?? "";
-  return [...history, ...shown.map((p): ChatMessage => ({ id: p.localId, chat, from: "me", text: p.text, timestamp: Date.now(), delivery: p.state, nick: null, local: true }))];
+  return [...history, ...shown.map((p): ChatMessage => ({ id: p.localId, chat, from: "me", text: p.text, timestamp: Date.now(), delivery: p.state, nick: null, local: true, ...(p.voice ? { audio: { name: p.voice.name, url: p.voice.url } } : {}) }))];
 }
 
 /** Drops the pending sends history now holds. Returns the same array when nothing changed. */

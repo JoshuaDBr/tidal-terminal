@@ -117,16 +117,19 @@ export class SessionStatus extends EventEmitter implements StatusSource {
     for (const agent of this.agents) {
       let working = false;
       let blocked = false;
-      let usage: { at: number; blocked: boolean } | null = null;
+      let usage: UsageReading | null = null;
+      let lifted = 0;
       for (const path of this.sessionsOf(agent)) {
         let snap: SessionSnapshot;
         try { snap = this.reader.snapshot(path, now); } catch (err) { this.onError?.(err); continue; }
         if (isWorking(snap, now, this.tailMs)) working = true;
         if (snap.retrying > 0 || snap.undelivered > 0) blocked = true;
         const u = readUsage(join(this.reader.root, path, USAGE_FILE));
-        if (u && (!usage || u.at > usage.at)) usage = u;
+        if (!u) continue;
+        lifted = Math.max(lifted, u.liftedUntil);
+        if (!usage || u.at > usage.at) usage = u;
       }
-      if (usage?.blocked) blocked = true;
+      if (usage && usageBlocks(usage, lifted)) blocked = true;
       const prev = this.state.get(agent.id) ?? { working: false, blocked: false, awake: true };
       if (prev.working !== working || prev.blocked !== blocked) changed = true;
       this.state.set(agent.id, { ...prev, working, blocked });
@@ -160,10 +163,21 @@ export class SessionStatus extends EventEmitter implements StatusSource {
   }
 }
 
-/** D14: the latest reading only; blocked = 5-hour at or past the block point, or the provider rejected. */
-export function readUsage(file: string): { at: number; blocked: boolean } | null {
+export interface UsageReading { at: number; pct: number; rejected: boolean; /** End of the window whose block Mainiak lifted; 0 = not lifted. */ liftedUntil: number }
+
+/**
+ * D14: the latest reading decides: 5-hour at or past the block point, or the provider rejected.
+ * 0.5.1: an approved override of the block, in any of the agent's chats, clears it until that window resets or is used up.
+ */
+export function usageBlocks(u: UsageReading, liftedUntil: number): boolean {
+  return u.rejected || u.pct >= 100 || (u.pct >= USAGE_BLOCK_PCT && liftedUntil <= u.at);
+}
+
+export function readUsage(file: string): UsageReading | null {
   try {
-    const u = JSON.parse(readFileSync(file, "utf8")) as { at?: number; status?: string; fiveHour?: { pct?: number } };
-    return { at: u.at ?? 0, blocked: u.status === "rejected" || (u.fiveHour?.pct ?? 0) >= USAGE_BLOCK_PCT };
+    const u = JSON.parse(readFileSync(file, "utf8")) as { at?: number; status?: string; fiveHour?: { pct?: number }; override?: unknown };
+    const lifts = (Array.isArray(u.override) ? u.override : []) as Array<{ resetsAt?: unknown; level?: unknown } | null>;
+    const liftedUntil = Math.max(0, ...lifts.map((o) => (o?.level === "block" && typeof o.resetsAt === "number" ? o.resetsAt : 0)));
+    return { at: u.at ?? 0, pct: u.fiveHour?.pct ?? 0, rejected: u.status === "rejected", liftedUntil };
   } catch { return null; }
 }

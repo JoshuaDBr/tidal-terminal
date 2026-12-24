@@ -6,7 +6,7 @@ import { clock } from "../lib/gesture.ts";
 import { Markdown } from "../lib/markdown.tsx";
 
 /** One message in a standing chat: text as Markdown, a card's buttons, a file as picture, player or tile (D4, D7, D11). */
-export function MessageView({ message, identity, agent, glyph, isSeen = () => false, chosen, onPress, onRetry, project }: {
+export function MessageView({ message, identity, agent, glyph, isSeen = () => false, chosen, onPress, onRetry, onDiscard, project }: {
   message: ChatMessage; identity: string; agent: string;
   /** The agent's glyph code: its seen reaction shows as the glyph on my messages (D4). */
   glyph?: string;
@@ -17,6 +17,8 @@ export function MessageView({ message, identity, agent, glyph, isSeen = () => fa
   onPress: (message: Message, button: string) => Promise<void>;
   /** Tap on a failed message of mine (D6). */
   onRetry?: (message: ChatMessage) => void;
+  /** Throws away a voice note kept on this device (0.5.1). */
+  onDiscard?: (message: ChatMessage) => void;
   /** The project this chat belongs to: its files can be saved there (0.5.0, D37). */
   project?: string;
 }) {
@@ -32,7 +34,7 @@ export function MessageView({ message, identity, agent, glyph, isSeen = () => fa
   }
   const file = message.file;
   // A file message's text is usually just its name; show it only when it says something more.
-  const text = file && (message.text === file.name || !message.text.trim()) ? "" : message.text;
+  const text = message.audio ? "" : file && (message.text === file.name || !message.text.trim()) ? "" : message.text;
   const look = mine ? deliveryLook(message.delivery) : deliveryLook(null);
   const rx = reactionRow(message, isSeen);
   const hasRx = (rx.seen && !!glyph) || rx.emoji.length > 0;
@@ -41,8 +43,9 @@ export function MessageView({ message, identity, agent, glyph, isSeen = () => fa
       data-id={message.id} data-delivery={mine ? (message.delivery ?? "") : undefined}>
       <div className="who">{who}</div>
       <div className="bubwrap">
-        <div className={`bub${file && !text && !message.card ? " bare" : ""}`}>
+        <div className={`bub${(file || message.audio) && !text && !message.card ? " bare" : ""}`}>
           {text && <div className="md"><Markdown text={text} /></div>}
+          {message.audio && <AudioPlayer url={message.audio.url} name={message.audio.name} />}
           {file && <Attachment identity={identity} file={file} />}
           {file && project && !message.local && <SaveToProject key={project} project={project} identity={identity} file={file} />}
           {message.card && <Card message={message} chosen={chosen} onPress={onPress} />}
@@ -55,7 +58,10 @@ export function MessageView({ message, identity, agent, glyph, isSeen = () => fa
         )}
       </div>
       {look.label && (look.cls === "failed"
-        ? <button className="state" onClick={() => onRetry?.(message)} data-testid="retry">{look.label} · <u>tap to retry</u></button>
+        ? <div className="state-row">
+            {message.audio && <button className="state" onClick={() => onDiscard?.(message)} data-testid="discard-note"><u>discard</u></button>}
+            <button className="state" onClick={() => onRetry?.(message)} data-testid="retry">{look.label}{message.audio && ", kept on this device"} · <u>tap to retry</u></button>
+          </div>
         : <div className="state" role="status">{look.label}</div>)}
     </div>
   );

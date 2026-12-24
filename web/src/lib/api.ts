@@ -17,7 +17,7 @@ export interface SidebarData { order: string[]; archivedProjects: string[]; chat
 
 export type { DeletedList, FileHistory, FileVersion, FileKind, FileList, ProjectFile, PanelView, SlotView, AgentView, HeaderProject, SwitchState, IdentityStatus, Message, MessageFile, Reaction, StreamMessage };
 /** A message as the chat shows it: from history, or `local`, a send history does not hold yet (D1). */
-export type ChatMessage = Message & { local?: boolean };
+export type ChatMessage = Message & { local?: boolean; /** A voice note not in history yet, played from this device (0.5.1). */ audio?: { name: string; url: string } };
 
 /** A refusal from the server, with its HTTP status. */
 export class ApiError extends Error { status: number; constructor(message: string, status: number) { super(message); this.status = status; } }
@@ -68,7 +68,7 @@ export const api = {
   press: (identity: string, chat: string, message: string, button: string) => call<unknown>(`${chatPath(identity, chat)}/press`, json("POST", { message, button })),
   /** The raw bytes as the body; the name and the voice flag ride in the query (D5, D7). */
   upload: (identity: string, chat: string, file: Blob, name: string, voice = false) =>
-    call<unknown>(`${chatPath(identity, chat)}/files?name=${encodeURIComponent(name)}${voice ? "&voice=1" : ""}`, {
+    call<{ messageId?: string; delivery?: string | null }>(`${chatPath(identity, chat)}/files?name=${encodeURIComponent(name)}${voice ? "&voice=1" : ""}`, {
       method: "POST", headers: { "content-type": file.type || "application/octet-stream" }, body: file,
     }),
   // 0.4.0 P2 B6: project header switches.
@@ -99,6 +99,7 @@ export const api = {
   renameProject: (project: string, name: string) => call<SidebarData>(`/api/projects/${encodeURIComponent(project)}/name`, json("PUT", { name })),
   deleteImpact: (project: string) => call<{ updates: string[]; chats: string[] }>(`/api/projects/${encodeURIComponent(project)}/delete-impact`),
   deleteProject: (project: string, confirm: string) => call<SidebarData>(`/api/projects/${encodeURIComponent(project)}`, json("DELETE", { confirm })),
+  connect: (agent: string) => call<{ projects: HeaderProject[] }>(`/api/agents/${encodeURIComponent(agent)}/connect`, json("POST", {})),
   restartNow: (agent: string) => call<{ projects: HeaderProject[] }>(`/api/agents/${encodeURIComponent(agent)}/restart-now`, json("POST", {})),
 };
 
@@ -109,16 +110,36 @@ export function fileUrl(identity: string, file: MessageFile): string {
 }
 
 /** The browser stream: reconnects after a drop, and hands every message to `on`. Returns a stop function. */
+/** Longer than two of the server's pings. */
+const SILENT_MS = 45_000;
+
 export function openStream(on: (m: StreamMessage) => void, onState: (open: boolean) => void): () => void {
   let ws: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
-  let done = false;
-  const open = () => {
-    ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
-    ws.onopen = () => onState(true);
-    ws.onclose = () => { onState(false); if (!done) retry = setTimeout(open, 2000); };
-    ws.onmessage = (e) => on(JSON.parse(e.data) as StreamMessage);
+  let heard = 0;
+  const let_go = () => {
+    if (retry) { clearTimeout(retry); retry = null; }
+    if (ws) { ws.onopen = ws.onclose = ws.onmessage = null; ws.close(); ws = null; }
   };
+  const open = () => {
+    let_go();
+    heard = Date.now();
+    ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+    ws.onopen = () => { heard = Date.now(); onState(true); };
+    ws.onclose = () => { onState(false); retry = setTimeout(open, 2000); };
+    ws.onmessage = (e) => {
+      heard = Date.now();
+      const m = JSON.parse(e.data) as StreamMessage;
+      if (m.type !== "ping") on(m);
+    };
+  };
+  // 0.5.1: a phone that slept or changed networks can hold a stream that looks open and carries nothing. The server
+  // speaks every 20 s, so a longer silence means a dead stream: open a new one, which loads what was missed.
+  const check = () => { if (ws && Date.now() - heard > SILENT_MS) { onState(false); open(); } };
+  const back = () => { if (document.visibilityState !== "visible") return; if (retry) open(); else check(); };
+  const timer = setInterval(check, 5000);
+  document.addEventListener("visibilitychange", back);
+  addEventListener("online", back);
   open();
-  return () => { done = true; if (retry) clearTimeout(retry); ws?.close(); };
+  return () => { clearInterval(timer); document.removeEventListener("visibilitychange", back); removeEventListener("online", back); let_go(); };
 }

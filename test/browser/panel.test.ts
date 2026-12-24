@@ -22,7 +22,7 @@ import { FAKE_BIN, tempHome, until } from "../unit/helpers.ts";
 const LOGIN = "mainiak@example.com";
 const OUT = resolve(import.meta.dirname, "../../test-output/p5-panel");
 let t: ReturnType<typeof tempHome>, app: FastifyInstance, bridge: Bridge, proxy: Server, browser: Browser, base: string;
-let panel: PanelStore, store: ProjectStore;
+let panel: PanelStore, store: ProjectStore, switches: SwitchStore;
 const dir = () => join(store.root, "Tidal Terminal", "panel");
 const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
 const put = (file: string, title: string, kind: string, body: string) => { writeFileSync(join(dir(), file), `---\ntitle: ${title}\nkind: ${kind}\n---\n${body}\n`); };
@@ -36,7 +36,7 @@ beforeAll(async () => {
   store = new ProjectStore(join(t.home, "Projects"));
   store.init();
   store.create("Tidal Terminal", { body: "One page for every agent." });
-  const switches = new SwitchStore(db, () => store.list());
+  switches = new SwitchStore(db, () => store.list());
   switches.add("Tidal Terminal", "alleniak");
   switches.set("Tidal Terminal", "alleniak", "direct");
   const control: ChatControl = { open: async () => ({ chat: "p1", agentChat: "a1" }), wire: async () => {}, unwire: async () => {}, rename: async () => {}, remove: async () => {}, send: async () => {}, lastMessages: async () => new Map() };
@@ -321,6 +321,46 @@ describe("project panel (0.5.0)", () => {
     await phone.screenshot({ path: `${OUT}/files-phone.png` });
     await phone.close();
   });
+
+  it("0.5.1: an update is listed under its project, not as a project of its own", async () => {
+    store.create("Repairs", { parent: "Tidal Terminal" });
+    switches.set("Repairs", "alleniak", "direct");
+    const page = await open(1440, 1000);
+    await page.evaluate(() => localStorage.setItem("tidal.agent", "alleniak"));
+    await page.reload({ waitUntil: "networkidle0" });
+    await page.waitForSelector('[data-testid="agent-projects"] li.update');
+    const rows = await page.$$eval('[data-testid="agent-projects"] li', (els) => els.map((e) => ({ text: e.querySelector("span")!.textContent, update: e.classList.contains("update") })));
+    expect(rows).toEqual([{ text: "Tidal Terminal", update: false }, { text: "↳ Repairs update", update: true }]);
+    await page.screenshot({ path: `${OUT}/standing-update.png` });
+    await page.close();
+  });
+
+  for (const [name, w, h] of [["phone", 390, 844], ["tablet", 820, 1180]] as const) {
+    it(`0.5.1: ${name}: standing chat: the slot limit goes past five by touch, and down no further than the slots in use`, async () => {
+      const own = join(store.root, "_standing", "alleniak", "panel");
+      for (const n of ["one", "two", "three"]) writeFileSync(join(own, `${n}.md`), `---\ntitle: ${n}\nkind: text\n---\n${n}\n`);
+      panel.agentCommit("alleniak", ["one", "two", "three"].map((n) => `_standing/alleniak/panel/${n}.md`));
+      const page = await open(w, h, true);
+      await page.evaluate(() => localStorage.setItem("tidal.agent", "alleniak"));
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.tap('[data-testid="panel-toggle"]');
+      await page.waitForSelector('.drawer-wrap.open [data-testid="slot-fewer"]');
+      await new Promise((r) => setTimeout(r, 400));
+      const limit = () => page.$eval(".pn-foot .muted", (e) => e.textContent!.match(/(\d+) of (\d+)/)!.slice(1).map(Number));
+      const [shown, start] = await limit();
+      const target = Math.max(1, shown);
+      const goes = (n: number) => page.waitForFunction((x) => document.querySelector(".pn-foot .muted")?.textContent?.includes(`of ${x} slots`), { timeout: 5000 }, n);
+      for (let n = start - 1; n >= target; n--) { await page.tap('[data-testid="slot-fewer"]'); await goes(n); }
+      expect((await limit())[1]).toBe(target);
+      expect(await page.$eval('[data-testid="slot-fewer"]', (e) => (e as HTMLButtonElement).disabled)).toBe(true);
+      for (let n = target + 1; n <= 7; n++) { await page.tap('[data-testid="slot-more"]'); await goes(n); }
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.tap('[data-testid="panel-toggle"]');
+      await page.waitForSelector('.drawer-wrap.open [data-testid="slot-fewer"]');
+      expect((await limit())[1]).toBe(7);
+      await page.close();
+    }, 40_000);
+  }
 });
 
 const SPEC = ["---", "version: 0.5.0", "---", "# Tidal Terminal", "", "> [!abstract] Details", "> | | |", "> |---|---|", "> | **Status** | Building |", "> | **Lead** | alleniak |", "",
