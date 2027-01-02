@@ -94,9 +94,6 @@ export function App() {
   const projectChat = current?.startsWith("pc:") ? sidebar?.chats.find((c) => c.id === current.slice(3)) ?? null : null;
   const owner = projectChat ? agents.find((a) => a.id === projectChat.owner) : undefined;
   const agent = projectChat && owner ? { ...owner, chat: projectChat.id, unread: false } : agents.find((a) => a.id === current) ?? agents[0] ?? null;
-  useEffect(() => {
-    if (projectChat && (sidebar?.seen[projectChat.id] ?? 0) < projectChat.lastMessageAt) api.chatSeen(projectChat.id, projectChat.lastMessageAt).then(setSidebar, () => {});
-  }, [projectChat?.id, projectChat?.lastMessageAt]);
   // 1.0.0 item 18: an update's one chat goes by the update's name.
   const above = projectChat && sidebar?.chats.filter((c) => c.project === projectChat.project).length === 1 ? projects?.projects.find((p) => p.name === projectChat.project)?.parent ?? null : null;
   // A top-level project's main chat goes by the project's name.
@@ -128,6 +125,10 @@ export function App() {
   useEffect(() => {
     if (!projectChat && agent?.unread && visible && live) api.seen(agent.id).catch(() => { /* next change retries */ });
   }, [agent?.id, agent?.unread, visible, live]);
+  // The open project chat by the same rule: read marks are shared by every device, so a page left open in the background must not clear them.
+  useEffect(() => {
+    if (projectChat && visible && live && (sidebar?.seen[projectChat.id] ?? 0) < projectChat.lastMessageAt) api.chatSeen(projectChat.id, projectChat.lastMessageAt).then(setSidebar, () => {});
+  }, [projectChat?.id, projectChat?.lastMessageAt, visible, live]);
 
   // Voice notes this device still holds from an earlier visit come back as not delivered (0.5.1).
   useEffect(() => {

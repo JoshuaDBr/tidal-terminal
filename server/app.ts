@@ -14,6 +14,7 @@ import { installGate } from "./gate.ts";
 import type { Previews } from "./previews.ts";
 import type { Bridge, IdentityStatus, Message } from "./ghostly/bridge.ts";
 import { bare } from "./guests.ts";
+import { isVoiceLine, voiceLine } from "./voice-line.ts";
 import type { CommitOnSend } from "./commit-on-send.ts";
 import type { GhostlyEvent } from "./ghostly/client.ts";
 import { CHANNEL, type Metrics } from "./metrics.ts";
@@ -70,7 +71,7 @@ export type StreamMessage =
   | { type: "ping" };
 
 /** Messages as the page shows them: without the lines meant for the owner agent only. */
-const shown = (messages: Message[]) => messages.map((m) => (m.text.includes("⚑") ? { ...m, text: bare(m.text) } : m));
+const shown = (messages: Message[]) => messages.filter((m) => m.from !== "me" || !isVoiceLine(m.text)).map((m) => (m.text.includes("⚑") ? { ...m, text: bare(m.text) } : m));
 
 const PING_MS = 20_000;
 /** Messages per refresh: the same as the browser asks for on opening a chat, so a refresh never shortens it. */
@@ -121,8 +122,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     pending.set(key, setTimeout(async () => {
       pending.delete(key);
       try {
-        const messages = await bridge.get(identity).history(chat, HISTORY).then(shown);
-        standing.take(identity, chat, messages);
+        const all = await bridge.get(identity).history(chat, HISTORY), messages = shown(all);
+        standing.take(identity, chat, all); // the agent's seen mark may sit on a line the page leaves out
         broadcast({ type: "chat", identity, chat, messages: marked(identity, chat, messages) });
       } catch (error) {
         app.log.warn({ identity, chat, err: (error as Error).message }, "history refresh failed");
@@ -339,6 +340,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         const result = await fromPage(identity.id, req.params.chat, () => identity.sendFile(req.params.chat, path, { name, ...(/^[a-z]+\/[a-z0-9.+-]+$/.test(mime) ? { mime } : {}), voice }));
         countedOut(result?.messageId, Date.now());
         metrics.log({ channel: CHANNEL, identity: identity.id, kind: "out", exchange: req.params.chat, detail: voice ? "voice" : "file", source: "page" });
+        // After the note, so one that did not go leaves no line behind; not waited for, and never the note's failure.
+        const line = voice && identity.id === config.standing.identity ? voiceLine(name) : null;
+        if (line) void fromPage(identity.id, req.params.chat, () => identity.send(req.params.chat, line)).then((r) => countedOut(r?.messageId, Date.now()), (err: Error) => app.log.warn({ err: err.message }, "the agent was not told where the voice note began and finished"));
         refresh(identity.id, req.params.chat);
         return result;
       } finally {

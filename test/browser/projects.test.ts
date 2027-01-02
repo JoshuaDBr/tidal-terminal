@@ -33,6 +33,7 @@ let setup: MountSetup;
 let clock = 0; // for the 1:25 between tries
 let refuse = false;
 let failOpen = false;
+let failLast = false;
 let db: ReturnType<typeof openDb>;
 let mirrors: Mirrors;
 let pstore: ProjectStore;
@@ -73,7 +74,7 @@ beforeAll(async () => {
   const control: ChatControl = {
     open: async () => { if (failOpen) throw new Error("no answer"); n++; return { chat: `p${n}`, agentChat: `a${n}` }; },
     wire: async (_o, c) => { wired.push(`wire ${c}`); }, unwire: async (_o, c) => { wired.push(`unwire ${c}`); },
-    rename: async () => {}, remove: async (_o, c) => { wired.push(`remove ${c}`); }, send: async () => {}, lastMessages: async () => new Map(lastAt),
+    rename: async () => {}, remove: async (_o, c) => { wired.push(`remove ${c}`); }, send: async () => {}, lastMessages: async () => { if (failLast) throw new Error("no answer"); return new Map(lastAt); },
   };
   chats = new ChatStore(db, control, switches, store);
   let g = 0;
@@ -670,5 +671,42 @@ describe("project header (0.4.0 P2 T11)", () => {
       await page.mouse.move(area.x + 4, area.y + 64);
       await until(async () => (await page.$eval(".msgs", (e) => (e as HTMLElement).dataset.sb)) === "on", 800, "bar on hover");
     } finally { await b.close(); }
+  }, 60_000);
+
+  it("unread marks of project chats outlast a failed read of the message times, and a page in the background clears none", async () => {
+    pstore.create("Read marks", { body: "x" });
+    switches.add("Read marks", "regalis");
+    db.prepare("INSERT INTO project_chats (id, project, owner, name, agent_chat, archived, created_at) VALUES ('c5', 'Read marks', 'regalis', 'Marks', 'ac5', 0, 0)").run();
+    lastAt.set("c5", 5000);
+    const page = await browser.newPage();
+    page.on("pageerror", (e) => console.error("pageerror:", e));
+    await page.setViewport({ width: 1280, height: 900 });
+    await page.goto(base, { waitUntil: "networkidle0" });
+    const row = '[data-testid="project-Read marks"] > .prow';
+    await page.waitForSelector(`${row} .dot`);
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // The dot was gone from every project chat at once while Ghostly did not answer.
+    failLast = true;
+    try {
+      const again = page.waitForResponse((r) => r.url().endsWith("/api/sidebar"));
+      chats.emit("change");
+      await again;
+      await pause(400);
+      expect(await page.$(`${row} .dot`)).not.toBeNull();
+    } finally { failLast = false; }
+    await page.click(`${row} .nm`);
+    await until(() => chats.seen().get("c5") === 5000, 5000, "seen on opening");
+    const show = (state: string) => page.evaluate((v) => {
+      Object.defineProperty(document, "visibilityState", { value: v, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+    await show("hidden");
+    lastAt.set("c5", 9000);
+    chats.emit("change");
+    await pause(1000);
+    expect(chats.seen().get("c5")).toBe(5000);
+    await show("visible");
+    await until(() => chats.seen().get("c5") === 9000, 5000, "seen on coming back");
+    await page.close();
   }, 60_000);
 });

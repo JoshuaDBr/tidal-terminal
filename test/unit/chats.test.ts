@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ChatError, ChatStore, kickoffText, type ChatControl } from "../../server/chats.ts";
@@ -64,7 +64,7 @@ describe("project chats (0.4.0 P3 B1–B2)", () => {
       s.switches.add("TT", "regalis");
       const c = await s.chats.create("TT", "regalis", "Plan");
       const kick = s.sent[0].text;
-      let said: Array<{ mine: boolean; text: string; file?: boolean }> = [{ mine: true, text: kick }, { mine: false, text: "👋 joined" }, { mine: true, text: "Start with the menu." }, { mine: true, text: "voice.webm", file: true }];
+      let said: Array<{ mine: boolean; text: string; file?: boolean }> = [{ mine: true, text: kick }, { mine: false, text: "👋 joined" }, { mine: true, text: "Start with the menu." }, { mine: true, text: "voice.webm", file: true }, { mine: true, text: "⚑ Tidal: for the voice note sent with this line: began at the start; finished after regalis: “Hi”. No reply needed to this line." }];
       s.control.history = async () => said;
       expect(await s.chats.repeatKickoff(c.id)).toBe(true);
       const again = s.sent[1].text;
@@ -121,6 +121,38 @@ describe("project chats (0.4.0 P3 B1–B2)", () => {
       expect(s.calls).toContain("remove w1 a1");
       expect(s.chats.list()).toEqual([]);
     } finally { s.done(); }
+  });
+
+  it("a wiring stopped partway is taken back too, before the chat goes", async () => {
+    const s = setup();
+    try {
+      s.switches.add("TT", "regalis");
+      s.control.wire = async (owner, chat) => { s.calls.push(`wire ${owner} ${chat}`); throw new Error("timed out"); };
+      await expect(s.chats.create("TT", "regalis", "Plan")).rejects.toThrow(/timed out/);
+      expect(s.calls.slice(-3)).toEqual(["wire regalis a1", "unwire regalis a1", "remove w1 a1"]);
+      // A cleanup that fails as well still removes the chat and reports the first error.
+      s.control.unwire = async () => { throw new Error("nothing to unwire"); };
+      await expect(s.chats.create("TT", "regalis", "Plan")).rejects.toThrow(/timed out/);
+      expect(s.calls.at(-1)).toBe("remove w2 a2");
+      expect(s.chats.list()).toEqual([]);
+    } finally { s.done(); }
+  });
+
+  it("message times that cannot be read keep their last known values, and the error is logged", async () => {
+    const s = setup();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      s.last.set("w1", 5000);
+      expect([...await s.chats.lastMessages()]).toEqual([["w1", 5000]]);
+      const read = s.control.lastMessages;
+      s.control.lastMessages = async () => { throw new Error("no answer"); };
+      expect([...await s.chats.lastMessages()]).toEqual([["w1", 5000]]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("message times"), "no answer");
+      s.control.lastMessages = read;
+      s.last.clear();
+      s.last.set("w2", 7000);
+      expect([...await s.chats.lastMessages()]).toEqual([["w2", 7000]]);
+    } finally { warn.mockRestore(); s.done(); }
   });
 
   it("a failed kickoff send undoes the row, the wiring and the chat (P3 test 2: no orphans per retry)", async () => {

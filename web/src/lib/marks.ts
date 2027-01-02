@@ -25,20 +25,22 @@ export function markOf(messages: readonly ChatMessage[], agent: string): Mark | 
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
-export function noteName(began: number, from: Mark | null, to: Mark | null, ext: string): string {
+/** `to` is the newest message when he stopped speaking, `now` the newest when the note is sent: a pause can lie between them. */
+export function noteName(began: number, from: Mark | null, to: Mark | null, ext: string, now: Mark | null = to): string {
   const base = `voice-${new Date(began).toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
-  if (!to || from?.id === to.id) return `${base}.${ext}`;
-  const full = `${base} began ${from ? `after ${from.words}` : "at the start"} finished after ${to.words}.${ext}`;
+  if ((from && !to) || (from?.id === to?.id && (!now || now.id === from?.id))) return `${base}.${ext}`;
+  const full = `${base} began ${from ? `after ${from.words}` : "at the start"} finished ${to ? `after ${to.words}` : "at the start"}.${ext}`;
   // A file name holds 255 bytes; the server keeps 200 characters.
   return full.length <= 200 && bytes(full) <= 240 ? full : `${base}.${ext}`;
 }
 
 /** The marks read back from a file name; null for a note without them. */
 export function readMarks(name: string): { began: string; finished: string } | null {
-  const m = /^voice-[\d-]{19} began (at the start|after .+?\)) finished after (.+\))\.\w+$/.exec(name);
+  const m = /^voice-[\d-]{19} began (at the start|after .+?\)) finished (at the start|after .+\))\.\w+$/.exec(name);
   if (!m) return null;
   const say = (s: string) => s.replace(/^after /, "").replace(/^(.+?) \((.*)\)$/, (_, who: string, what: string) => (/^(a voice note|a file|a message)$/.test(what) ? `${what} from ${who}` : `${who}: “${what}”`));
-  return { began: m[1] === "at the start" ? m[1] : `after ${say(m[1])}`, finished: `after ${say(m[2])}` };
+  const place = (s: string) => (s === "at the start" ? s : `after ${say(s)}`);
+  return { began: place(m[1]), finished: place(m[2]) };
 }
 
 /** When a marked note began, from its name. */

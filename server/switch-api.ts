@@ -146,7 +146,7 @@ export function registerSwitchRoutes(app: FastifyInstance, deps: SwitchDeps, sta
 }
 
 async function sidebarOf(chats: ChatStore) {
-  const last = await chats.lastMessages().catch(() => new Map<string, number>());
+  const last = await chats.lastMessages();
   const list = chats.list();
   const mains = new Set([...new Set(list.map((c) => c.project))].map((p) => chats.mainOf(p)));
   return {

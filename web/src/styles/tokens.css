@@ -54,9 +54,9 @@ button.primary{background:var(--signal);color:var(--ground);border-color:var(--s
    Everything that pulses runs on one clock: --sync anchors each animation to the page's time origin. */
 .light.blockage{--lc:var(--l-down)}
 .light svg,.light .ring{animation-delay:var(--sync,0s)!important}
-.glyph.sleeping svg,.glyph.down svg{opacity:.28;filter:grayscale(1)}
+.glyph.sleeping>svg,.glyph.down>svg{opacity:.28;filter:grayscale(1)}
 .glyph.sleeping,.glyph.down{background:var(--panel)}
-.glyph.down svg{animation:glyph-onoff 1.2s steps(1) infinite;animation-delay:var(--sync,0s)}
+.glyph.down>svg{animation:glyph-onoff 1.2s steps(1) infinite;animation-delay:var(--sync,0s)}
 @keyframes glyph-onoff{50%{opacity:.9;filter:none}}
 .glyph .unread{position:absolute;bottom:0;left:-2px;width:8px;height:8px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 2px var(--ground)}
 .glyph.sm .unread{width:6px;height:6px}

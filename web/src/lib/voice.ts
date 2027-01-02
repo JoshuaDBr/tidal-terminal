@@ -59,14 +59,14 @@ export function useVoice(draft: string, deliver: (note: Blob, name: string) => v
   const [began, setBegan] = useState<number | null>(null);
 
   const finish = async (keep: boolean) => {
-    const pending = take.current, p = place.current, to = p?.to !== undefined ? p.to : where.current();
+    const pending = take.current, p = place.current, sent = where.current(), to = p?.to !== undefined ? p.to : sent;
     take.current = null;
     place.current = null;
     setBegan(null);
     const t = await pending;
     if (!t) return;
     const blob = await close(t);
-    if (keep && blob.size) send.current(blob, noteName(p?.t ?? Date.now(), p?.from ?? null, p ? to : null, extension(blob.type)));
+    if (keep && blob.size) send.current(blob, noteName(p?.t ?? Date.now(), p?.from ?? null, p ? to : null, extension(blob.type), p ? sent : null)); // no place kept: no marks
     draftNotes.remove(draft).catch(() => {});
   };
 

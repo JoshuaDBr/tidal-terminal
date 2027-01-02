@@ -647,6 +647,14 @@ describe("0.4.0 P1 D9 strip signals", () => {
     await until(async () => Object.fromEntries(await lights(page)).lignorum === "blockage", 5000, "blockage");
     await working("lignorum", true, "asleep");
     await page.waitForSelector('.strip .ag[data-agent="lignorum"] .glyph[data-state=sleeping]');
+    // The glyph goes unlit; the light on it keeps its colour.
+    const lit = (state: string) => page.$eval(`.strip .ag[data-agent="lignorum"] .glyph[data-state=${state}]`, (g) => [g.querySelector(":scope > svg")!, g.querySelector(".light svg")!].map((e) => { const c = getComputedStyle(e); return [c.opacity, c.filter.includes("grayscale"), c.animationName === "glyph-onoff"]; }));
+    expect(await lit("sleeping")).toEqual([["0.28", true, false], ["1", false, false]]);
+    await working("lignorum", true, "down");
+    await page.waitForSelector('.strip .ag[data-agent="lignorum"] .glyph[data-state=down]');
+    // Down, the agent has no light at all.
+    expect(await page.$('.strip .ag[data-agent="lignorum"] .glyph .light')).toBeNull();
+    await working("lignorum", false, "down");
     await working("lignorum", false, "asleep");
     await working("lignorum", false, "blocked");
     await working("picta", true, "down");
@@ -828,6 +836,36 @@ describe("1.0.0 talking while chatting (items 8, 25, 27)", () => {
     await pause(400);
     await shot(page, "100-talk-sent");
     await swipe(-70);
+  });
+});
+
+describe("voice note marks after a pause", () => {
+  it("phone: paused, a text sent, then the note: it still says where it began and finished", async () => {
+    const page = await open({ width: 390, height: 844, touch: true });
+    await choose(page, "crispatus");
+    await receive("c5", "where it begins");
+    await page.waitForFunction(() => /where it begins/.test(document.querySelector(".msgs")!.textContent!));
+    const at = await recordNote(page);
+    await page.mouse.up();
+    const pill = (await (await page.$("[data-testid=record]"))!.boundingBox())!, x = pill.x + pill.width / 2, y = pill.y + pill.height / 2;
+    await page.mouse.click(x, y);
+    await page.waitForSelector(".compose.paused");
+    await page.type(".compose textarea", "sent while paused");
+    const cx = at.x + 70;
+    await page.mouse.move(cx, at.y); await page.mouse.down(); await page.mouse.move(cx, at.y - 70, { steps: 5 }); await page.mouse.up();
+    await until(async () => (await history("c5")).some((m) => m.text === "sent while paused"), 5000, "the text sent");
+    await page.waitForFunction(() => /sent while paused/.test(document.querySelector(".msgs")!.textContent!));
+    const before = (await history("c5")).filter((m) => m.file?.voice).length;
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x, y - 70, { steps: 5 }); await page.mouse.up();
+    const note = await until(async () => { const v = (await history("c5")).filter((m) => m.file?.voice); return v.length > before ? v.at(-1) : undefined; }, 8000, "the note sent");
+    expect(note.file!.name).toMatch(/began after peer \(where it begins\) finished after peer \(where it begins\)\./);
+    await page.waitForFunction(() => /began after peer: “where it begins”/.test([...document.querySelectorAll("[data-testid=note-marks]")].at(-1)?.textContent ?? ""));
+    await page.waitForSelector("[data-testid=voice-mark]");
+    // The voice add-on: the agent is told the same in a line of its own, which the page never shows.
+    await until(async () => (await raw.call<{ messages: Message[] }>("chat.history", { chat: "c5" })).messages.some((m) => /^⚑ Tidal: for the voice note .*began after peer: “where it begins”; finished/.test(m.text)), 5000, "the line for the agent");
+    await receive("c5", "heard it");
+    await page.waitForFunction(() => /heard it/.test(document.querySelector(".msgs")!.textContent!));
+    expect(await page.$eval(".msgs", (e) => /for the voice note sent/.test(e.textContent!))).toBe(false);
   });
 });
 

@@ -5,6 +5,7 @@ import { type ProjectStore } from "./projects.ts";
 import type { Db } from "./state.ts";
 import { SwitchError, type Switch, type SwitchState, type SwitchStore } from "./switches.ts";
 import type { GuestControl } from "./guests.ts";
+import { isVoiceLine } from "./voice-line.ts";
 
 /**
  * Project chats (0.4.0 P3 D1–D8). A project chat is its own wired conversation: a new Ghostly chat between Mainiak's
@@ -68,6 +69,8 @@ export class ChatStore extends EventEmitter {
   private readonly now: () => number;
   /** The owner is in a turn now: the kickoff arrived, so it is not sent again. */
   working: (agent: string) => boolean = () => false;
+
+  private lastKnown: ReadonlyMap<string, number> = new Map();
 
   /** Updates whose one chat is being opened now. */
   private readonly opening = new Set<string>();
@@ -157,16 +160,15 @@ export class ChatStore extends EventEmitter {
   private async open(project: string, owner: string, clean: string, state: SwitchState, header: Switch[]): Promise<ProjectChat> {
     const { chat, agentChat } = await this.control.open(owner, clean);
     // Any failure after open undoes the whole create, or each retry leaves a chat and a wiring behind (P3 test 2).
-    let wired = false;
     try {
       await this.control.wire(owner, agentChat, `${project} · ${clean}`);
-      wired = true;
       this.db.prepare("INSERT INTO project_chats (id, project, owner, name, agent_chat, archived, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)")
         .run(chat, project, owner, clean, agentChat, this.now());
       await this.control.send(chat, kickoffText(clean, project, state, header.filter((s) => s.agent !== owner)));
     } catch (err) {
       this.db.prepare("DELETE FROM project_chats WHERE id = ?").run(chat);
-      if (wired) await this.control.unwire(owner, agentChat).catch(() => {});
+      // A wiring that failed or timed out may still have been made, in part or whole: always asked to be undone.
+      await this.control.unwire(owner, agentChat).catch((e) => console.warn(`chats: the wiring of the failed chat ${chat} may remain:`, e instanceof Error ? e.message : e));
       await this.control.remove(owner, chat, agentChat).catch(() => {});
       throw err;
     }
@@ -186,7 +188,7 @@ export class ChatStore extends EventEmitter {
   async repeatKickoff(id: string): Promise<boolean> {
     const chat = this.list().find((c) => c.id === id);
     if (!chat || chat.archived || this.frozen(chat) || !this.control.history || this.working(chat.owner)) return false;
-    const said = (await this.control.history(id, 50)).filter((m) => !m.text.startsWith("👋"));
+    const said = (await this.control.history(id, 50)).filter((m) => !m.text.startsWith("👋") && !(m.mine && isVoiceLine(m.text)));
     if (!said.length || said.some((m) => !m.mine) || !said[0].text.startsWith(KICKOFF_OPENING)) return false;
     const his = said.filter((m) => !m.text.startsWith(KICKOFF_OPENING));
     const texts = his.filter((m) => !m.file).map((m) => m.text.trim()).filter(Boolean), files = his.length - texts.length;
@@ -230,8 +232,15 @@ export class ChatStore extends EventEmitter {
     this.changed();
   }
 
-  /** Latest message per chat, for sorting (D3). */
-  lastMessages(): Promise<Map<string, number>> { return this.control.lastMessages(); }
+  /** Latest message per chat, for sorting and unread marks (D3). While they cannot be read, the last known times stand: without them every chat looks read. */
+  async lastMessages(): Promise<ReadonlyMap<string, number>> {
+    try {
+      this.lastKnown = new Map(await this.control.lastMessages());
+    } catch (err) {
+      console.warn("chats: the latest message times could not be read; the last known ones stand:", err instanceof Error ? err.message : err);
+    }
+    return this.lastKnown;
+  }
 
   /** P3 6B: when Mainiak last saw each chat, shared by every device. */
   seen(): Map<string, number> {
